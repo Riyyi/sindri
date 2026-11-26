@@ -149,6 +149,19 @@ register_region :: proc(
 	return nil
 }
 
+resize_region :: proc(ptr_location: rawptr, data_size: u32) {
+	for key, region in hr.regions {
+		if region.ptr_location == ptr_location {
+			header := &hr.region_headers[key]
+			header.data_size = data_size
+			hr.write_full_snapshot = true
+			return
+		}
+	}
+
+	panic("[hot_reload] region not registered")
+}
+
 // returns `fresh` = `true` when booting without a snapshot
 read_snapshot :: proc() -> (fresh: bool, err: os.Error) {
 	assert(hr.region_headers != nil, "[hot-reload] uninitialized")

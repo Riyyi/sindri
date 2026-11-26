@@ -42,6 +42,13 @@ Thing :: struct {
 	scale: base.Vec3,
 
 	model: ^Model,
+}
+
+Thing_Slot :: struct {
+	// TODO: Collapse used and gen into 1
+	used:      bool,
+	gen:       u16,
+	next_free: Thing_Idx, // free list
 
 	// TODO: intrusive list
 	// parent: Thing_Ref
@@ -52,10 +59,7 @@ Thing :: struct {
 
 Things :: struct {
 	things:      [THINGS_MAX]Thing,
-	// TODO: Collapse used and gen into 1 array
-	used:        [THINGS_MAX]bool,
-	gen:         [THINGS_MAX]u16,
-	free_list:   [THINGS_MAX]Thing_Idx,
+	slots:       [THINGS_MAX]Thing_Slot,
 	next_free:   Thing_Idx, // first free'd slot
 	next_unused: Thing_Idx, // never previously used slot
 }
@@ -72,8 +76,8 @@ thing_add :: proc(t: ^Things) -> Thing_Ref {
 	// - fallback to the index that has never been allocated before
 	if t.next_free != THING_NIL {
 		slot = t.next_free
-		t.next_free = t.free_list[t.next_free]
-		t.free_list[slot] = THING_NIL // clean up the pop'ed free-slot
+		t.next_free = t.slots[t.next_free].next_free
+		t.slots[slot].next_free = THING_NIL // clean up the pop'ed free-slot
 	}
 	else if (t.next_unused < THINGS_MAX) {
 		if t.next_unused == THING_NIL do t.next_unused = 1 // first ever add()
@@ -83,9 +87,9 @@ thing_add :: proc(t: ^Things) -> Thing_Ref {
 
 	if slot != THING_NIL {
 		t.things[slot] = {} // reset data
-		t.used[slot] = true
-		t.gen[slot] += 1
-		gen = t.gen[slot]
+		t.slots[slot].used = true
+		t.slots[slot].gen += 1
+		gen = t.slots[slot].gen
 	}
 
 	return {idx = slot, gen = gen}
@@ -95,8 +99,8 @@ thing_rem :: proc(t: ^Things, ref: Thing_Ref) {
 	idx := thing_deref(t, ref)
 	if idx == THING_NIL do return
 
-	t.used[idx] = false
-	t.free_list[idx] = t.next_free
+	t.slots[idx].used = false
+	t.slots[idx].next_free = t.next_free
 	t.next_free = idx
 }
 
@@ -107,8 +111,8 @@ thing_get :: proc(t: ^Things, ref: Thing_Ref) -> ^Thing {
 thing_deref :: proc(t: ^Things, ref: Thing_Ref) -> Thing_Idx {
 	if ref.idx > THING_NIL &&
 	   ref.idx < THINGS_MAX &&
-	   t.used[ref.idx] &&
-	   ref.gen == t.gen[ref.idx] {
+	   t.slots[ref.idx].used &&
+	   ref.gen == t.slots[ref.idx].gen {
 		return ref.idx
 	}
 

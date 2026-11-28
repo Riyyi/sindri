@@ -61,8 +61,9 @@ main :: proc() {
 	defer platform.instance_destroy()
 
 	// Assets
-	assets := core.assets_init(allocator)
-	defer core.assets_destroy(&assets)
+	assets := new(core.Assets, allocator)
+	defer free(assets, allocator)
+	defer core.assets_destroy(assets)
 
 	// Large Array of Things
 	entities := new(core.Entities, allocator)
@@ -70,25 +71,23 @@ main :: proc() {
 
 	// Register engine API
 	engine_api := core.Engine_API {
-		assets   = &assets,
+		assets   = assets,
 		entities = entities,
 	}
 	api.register_api(&engine_api)
 
 	// Register memory regions
-	entity_size, err := base.snapshot_region_size("entities") // dynamic size
+	asset_size, a_err := base.snapshot_region_size("assets") // dynamic size
+	if asset_size == 0 do asset_size = core.asset_memory_size(assets)
+	entity_size, e_err := base.snapshot_region_size("entities") // dynamic size
 	if entity_size == 0 do entity_size = core.entity_memory_size(entities)
-	base.snapshot_register_region(
-		"assets",
-		cast(rawptr)&assets,
-		size_of(core.Assets),
-	)
+	base.snapshot_register_region("assets", assets, asset_size)
 	base.snapshot_register_region("entities", entities, entity_size)
 	api.register_memory()
 
 	// Read memory snapshot
-	fresh, r_err := base.snapshot_load()
-	fmt.assertf(r_err == nil, "[main] failed to read snapshot", r_err)
+	fresh, l_err := base.snapshot_load()
+	fmt.assertf(l_err == nil, "[main] failed to read snapshot", l_err)
 	assets.allocator = allocator
 
 	// Init
@@ -96,7 +95,7 @@ main :: proc() {
 		api.init_once()
 	}
 	else {
-		core.asset_reload_after_hot_reload(&assets, "assets")
+		core.asset_reload_after_hot_reload(assets, "assets")
 	}
 	api.init()
 

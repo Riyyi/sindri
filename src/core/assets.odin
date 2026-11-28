@@ -14,7 +14,7 @@ import "core:os"
 import "sindri:base"
 
 ASSET_NIL :: 0
-ASSETS_MAX :: 512
+ASSETS_MAX :: 1 << 12 // 4096
 
 DIGEST :: xxhash.XXH64_hash
 
@@ -40,7 +40,6 @@ Texture :: struct {
 Asset_Idx :: u16
 
 Asset_Ref :: struct {
-	// TODO: 22 bits index, 10 bits generation, so we can store it in one 32bit number
 	idx: Asset_Idx,
 	gen: u16,
 }
@@ -50,7 +49,16 @@ Asset_Kind :: enum {
 	Texture,
 }
 
+Asset_Slot :: struct {
+	// TODO: Collapse used and gen into 1
+	used:      bool,
+	gen:       u16,
+	next_free: Asset_Idx, // free list
+}
+
 Asset :: struct {
+	// ----------------------------------------
+	// Asset data
 	kind: Asset_Kind,
 
 	digest: DIGEST,
@@ -59,29 +67,26 @@ Asset :: struct {
 		Model,
 		Texture,
 	},
+
+	// ----------------------------------------
+	// Slot map data
+
+	slot: Asset_Slot,
 }
 
 Assets :: struct {
 	allocator:   runtime.Allocator,
-	assets:      [ASSETS_MAX]Asset,
-	// TODO: Collapse used and gen into 1 array
-	used:        [ASSETS_MAX]bool,
-	gen:         [ASSETS_MAX]u16,
-	free_list:   [ASSETS_MAX]Asset_Idx,
 	next_free:   Asset_Idx, // first free'd slot
 	next_unused: Asset_Idx, // never previously used slot
+	assets:      [ASSETS_MAX]Asset,
 }
 
 // -----------------------------------------
 // Constructor/destructor
 
-assets_init :: proc(allocator := context.allocator) -> Assets {
-	return {allocator = allocator}
-}
-
 assets_destroy :: proc(a: ^Assets) {
 	for &asset, i in a.assets {
-		if !a.used[i] do continue
+		if !a.assets[i].slot.used do continue
 		m, ok := asset.data.(Model)
 		if !ok do continue
 		delete(m.vertices, a.allocator)
@@ -92,6 +97,17 @@ assets_destroy :: proc(a: ^Assets) {
 // -----------------------------------------
 // Public functions
 
+asset_memory_size :: proc(t: ^Assets) -> u32 {
+	return(
+		cast(u32)offset_of(Assets, assets) +
+		cast(u32)t.next_unused * size_of(Asset) \
+	)
+}
+
+asset_resize_hot_reload :: proc(t: ^Assets) {
+	base.snapshot_resize_region(t, asset_memory_size(t))
+}
+
 asset_add :: proc(a: ^Assets) -> Asset_Ref {
 	slot: Asset_Idx
 	gen: u16
@@ -101,20 +117,21 @@ asset_add :: proc(a: ^Assets) -> Asset_Ref {
 	// - fallback to the index that has never been allocated before
 	if a.next_free != ASSET_NIL {
 		slot = a.next_free
-		a.next_free = a.free_list[a.next_free]
-		a.free_list[slot] = ASSET_NIL // clean up the pop'ed free-slot
+		a.next_free = a.assets[a.next_free].slot.next_free
+		a.assets[slot].slot.next_free = ASSET_NIL // clean up the pop'ed free-slot
 	}
 	else if (a.next_unused < ASSETS_MAX) {
 		if a.next_unused == ASSET_NIL do a.next_unused = 1 // first ever add()
 		slot = a.next_unused
 		a.next_unused += 1
+		asset_resize_hot_reload(a)
 	}
 
 	if slot != ASSET_NIL {
+		gen = a.assets[slot].slot.gen + 1
 		a.assets[slot] = {} // reset data
-		a.used[slot] = true
-		a.gen[slot] += 1
-		gen = a.gen[slot]
+		a.assets[slot].slot.used = true
+		a.assets[slot].slot.gen = gen
 	}
 
 	return {idx = slot, gen = gen}
@@ -124,8 +141,8 @@ asset_rem :: proc(a: ^Assets, ref: Asset_Ref) {
 	idx := asset_deref(a, ref)
 	if idx == ASSET_NIL do return
 
-	a.used[idx] = false
-	a.free_list[idx] = a.next_free
+	a.assets[idx].slot.used = false
+	a.assets[idx].slot.next_free = a.next_free
 	a.next_free = idx
 }
 
@@ -136,8 +153,8 @@ asset_get :: proc(a: ^Assets, ref: Asset_Ref) -> ^Asset {
 asset_deref :: proc(a: ^Assets, ref: Asset_Ref) -> Asset_Idx {
 	if ref.idx > ASSET_NIL &&
 	   ref.idx < ASSETS_MAX &&
-	   a.used[ref.idx] &&
-	   ref.gen == a.gen[ref.idx] {
+	   a.assets[ref.idx].slot.used &&
+	   ref.gen == a.assets[ref.idx].slot.gen {
 		return ref.idx
 	}
 
@@ -149,7 +166,7 @@ asset_find :: proc(a: ^Assets, path: string) -> (Asset_Idx, DIGEST) {
 
 	found: u16
 	for i: u16 = 1; i < min(a.next_unused, ASSETS_MAX); i += 1 {
-		if a.used[i] && a.assets[i].digest == digest {
+		if a.assets[i].slot.used && a.assets[i].digest == digest {
 			return i, digest
 		}
 	}
@@ -161,7 +178,7 @@ asset_load_model :: proc(a: ^Assets, path: string) -> Asset_Ref {
 	asset, digest := asset_find(a, path)
 	if asset != ASSET_NIL {
 		fmt.println("[assets] loading cached model", path)
-		return {idx = asset, gen = a.gen[asset]}
+		return {idx = asset, gen = a.assets[asset].slot.gen}
 	}
 
 	fmt.println("[assets] loading model", path)
@@ -173,6 +190,7 @@ asset_load_model :: proc(a: ^Assets, path: string) -> Asset_Ref {
 		kind = .Model,
 		digest = digest,
 		data = Model{vertices = vertices, indices = indices},
+		slot = {used = true, gen = ref.gen}, // NOTE: dont forget to keep the slot intact
 	}
 
 	return ref
@@ -198,7 +216,7 @@ asset_reload_after_hot_reload :: proc(a: ^Assets, path: string) {
 		digest := xxhash.XXH64(transmute([]u8)a_path)
 
 		for i: u16 = 1; i < min(a.next_unused, ASSETS_MAX); i += 1 {
-			if !a.used[i] || a.assets[i].kind != .Model do continue
+			if !a.assets[i].slot.used || a.assets[i].kind != .Model do continue
 			if a.assets[i].digest == digest {
 				fmt.println("[assets] loading model", a_path)
 				vertices, indices, ok := load_obj_model(a_path, a.allocator)

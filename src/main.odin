@@ -65,29 +65,29 @@ main :: proc() {
 	defer core.assets_destroy(&assets)
 
 	// Large Array of Things
-	things := new(core.Things, allocator)
-	defer free(things, allocator)
+	entities := new(core.Entities, allocator)
+	defer free(entities, allocator)
 
 	// Register engine API
 	engine_api := core.Engine_API {
-		assets = &assets,
-		things = things,
+		assets   = &assets,
+		entities = entities,
 	}
 	api.register_api(&engine_api)
 
 	// Register memory regions
-	thing_size, err := base.snapshot_region_size("things") // dynamic size
-	if thing_size == 0 do thing_size = core.thing_memory_size(things)
+	entity_size, err := base.snapshot_region_size("entities") // dynamic size
+	if entity_size == 0 do entity_size = core.entity_memory_size(entities)
 	base.snapshot_register_region(
 		"assets",
 		cast(rawptr)&assets,
 		size_of(core.Assets),
 	)
-	base.snapshot_register_region("things", things, thing_size)
+	base.snapshot_register_region("entities", entities, entity_size)
 	api.register_memory()
 
 	// Read memory snapshot
-	fresh, r_err := base.read_snapshot()
+	fresh, r_err := base.snapshot_load()
 	fmt.assertf(r_err == nil, "[main] failed to read snapshot", r_err)
 	assets.allocator = allocator
 
@@ -113,7 +113,7 @@ main :: proc() {
 		platform.os_poll_events()
 		base.drain_event_queue()
 		api.update(cast(f32)dt)
-		base.write_snapshot()
+		base.snapshot_write()
 
 		// loop through Things, if model -> render
 		// register the Things inside game.odin

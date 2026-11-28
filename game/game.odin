@@ -19,7 +19,7 @@ import "sindri:platform"
 
 Game_Memory :: struct {
 	should_close: bool,
-	camera:       core.Thing_Ref,
+	camera:       core.Entity_Ref,
 }
 
 Test_Memory :: struct {
@@ -62,16 +62,16 @@ register_api :: proc(api: ^core.Engine_API) {
 }
 
 register_memory :: proc() {
-	base.register_region("game_memory", &g, size_of(Game_Memory))
-	base.register_region("test_memory", &t, size_of(Test_Memory))
+	base.snapshot_register_region("game_memory", &g, size_of(Game_Memory))
+	base.snapshot_register_region("test_memory", &t, size_of(Test_Memory))
 }
 
 init_once :: proc() {
 	fmt.println("init once")
 
-	g.camera = core.thing_add(engine.things)
+	g.camera = core.entity_add(engine.entities)
 
-	camera := core.thing_get(engine.things, g.camera)
+	camera := core.entity_get(engine.entities, g.camera)
 	camera.pos = {0, 2, 5}
 	camera.rot = {-(25 * math.PI / 180), 0, 0}
 }
@@ -136,13 +136,13 @@ update :: proc(dt: f32) {
 	mouse_last = pos
 
 	// Update camera
-	camera := core.thing_get(engine.things, g.camera)
+	camera := core.entity_get(engine.entities, g.camera)
 	sensitivity := base.settings().mouse_sensitivity
 	core.camera_update(dt, camera, mouse_delta, sensitivity)
 }
 
 render :: proc() {
-	camera := core.thing_get(engine.things, g.camera)
+	camera := core.entity_get(engine.entities, g.camera)
 	platform.state.camera = {camera.pos, camera.rot}
 }
 
@@ -157,7 +157,7 @@ start := time.tick_now()
 should_close :: proc() -> bool {
 	elapsed := time.tick_since(start)
 	seconds := time.duration_seconds(elapsed)
-	if seconds > 4 do return true
+	// if seconds > 4 do return true
 
 	return g.should_close
 }

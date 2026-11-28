@@ -19,7 +19,7 @@ CAMERA_SPEED :: 5
 
 camera_update :: proc(
 	dt: f32,
-	camera: ^Thing,
+	camera: ^Entity,
 	mouse_delta: base.Vec2,
 	sensitivity: f32 = 0.005,
 ) {

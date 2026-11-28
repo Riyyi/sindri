@@ -11,8 +11,8 @@ package core
 
 // API for when the Game talks to the Engine.
 Engine_API :: struct {
-	assets: ^Assets,
-	things: ^Things,
+	assets:   ^Assets,
+	entities: ^Entities,
 }
 
 // API for when the Engine talks to the Game.

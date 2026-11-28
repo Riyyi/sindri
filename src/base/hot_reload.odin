@@ -228,7 +228,7 @@ snapshot_region_size :: proc(name: string) -> (size: u32, err: os.Error) {
 }
 
 // returns `fresh` = `true` when booting without a snapshot
-read_snapshot :: proc() -> (fresh: bool, err: os.Error) {
+snapshot_load :: proc() -> (fresh: bool, err: os.Error) {
 	assert(hr.region_headers != nil, "[hot_reload] uninitialized")
 	assert(hr.regions != nil, "[hot_reload] uninitialized")
 
@@ -308,7 +308,7 @@ set_write_full_snapshot :: proc() {
 }
 
 // Write memory snapshot, save on writes by diff-ing
-write_snapshot :: proc() -> os.Error {
+snapshot_write :: proc() -> os.Error {
 	assert(hr.region_headers != nil, "[hot_reload] uninitialized")
 	assert(hr.regions != nil, "[hot_reload] uninitialized")
 

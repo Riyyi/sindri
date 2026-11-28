@@ -76,13 +76,19 @@ main :: proc() {
 	api.register_api(&engine_api)
 
 	// Register memory regions
-	base.register_region("assets", cast(rawptr)&assets, size_of(core.Assets))
-	base.register_region("things", things, size_of(core.Things))
+	thing_size, err := base.snapshot_region_size("things") // dynamic size
+	if thing_size == 0 do thing_size = core.thing_memory_size(things)
+	base.snapshot_register_region(
+		"assets",
+		cast(rawptr)&assets,
+		size_of(core.Assets),
+	)
+	base.snapshot_register_region("things", things, thing_size)
 	api.register_memory()
 
 	// Read memory snapshot
-	fresh, err := base.read_snapshot()
-	fmt.assertf(err == nil, "[main] failed to read snapshot", err)
+	fresh, r_err := base.read_snapshot()
+	fmt.assertf(r_err == nil, "[main] failed to read snapshot", r_err)
 	assets.allocator = allocator
 
 	// Init

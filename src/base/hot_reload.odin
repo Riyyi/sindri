@@ -104,10 +104,10 @@ hot_reload_init :: proc(
 hot_reload_destroy :: proc() {
 	assert(
 		hr.region_headers != nil,
-		"[hot-reload] destroying uninitialized data",
+		"[hot_reload] destroying uninitialized data",
 	)
 
-	assert(hr.regions != nil, "[hot-reload] destroying uninitialized data")
+	assert(hr.regions != nil, "[hot_reload] destroying uninitialized data")
 
 	delete(hr.snapshot_path, hr.allocator)
 
@@ -120,13 +120,13 @@ hot_reload_destroy :: proc() {
 // -----------------------------------------
 // Public functions
 
-register_region :: proc(
+snapshot_register_region :: proc(
 	name: string,
 	ptr_location: rawptr,
 	data_size: u32,
 ) -> os.Error {
-	assert(hr.region_headers != nil, "[hot-reload] uninitialized")
-	assert(hr.regions != nil, "[hot-reload] uninitialized")
+	assert(hr.region_headers != nil, "[hot_reload] uninitialized")
+	assert(hr.regions != nil, "[hot_reload] uninitialized")
 	assert(ptr_location != nil, "[hot_reload] invalid location")
 	assert(data_size > 0, "[hot_reload] invalid type size")
 
@@ -149,12 +149,29 @@ register_region :: proc(
 	return nil
 }
 
-resize_region :: proc(ptr_location: rawptr, data_size: u32) {
+snapshot_unregister_region :: proc(name: string) {
+	fmt.assertf(
+		name in hr.region_headers,
+		"[hot_reload] uninitialized %v",
+		name,
+	)
+	fmt.assertf(name in hr.regions, "[hot_reload] uninitialized %v", name)
+
+	delete_key(&hr.region_headers, name)
+	delete_key(&hr.regions, name)
+
+	hr.snapshot_header.region_count -= 1
+
+	hr.write_full_snapshot = true
+}
+
+snapshot_resize_region :: proc(ptr_location: rawptr, data_size: u32) {
 	for key, region in hr.regions {
 		if region.ptr_location == ptr_location {
-			header := &hr.region_headers[key]
-			header.data_size = data_size
-			hr.write_full_snapshot = true
+			header := hr.region_headers[key]
+			name := key[:header.name_size]
+			snapshot_unregister_region(key)
+			snapshot_register_region(name, ptr_location, data_size)
 			return
 		}
 	}
@@ -162,10 +179,58 @@ resize_region :: proc(ptr_location: rawptr, data_size: u32) {
 	panic("[hot_reload] region not registered")
 }
 
+snapshot_region_size :: proc(name: string) -> (size: u32, err: os.Error) {
+	if !os.exists(hr.snapshot_path) {
+		return 0, nil
+	}
+
+	snapshot := os.open(hr.snapshot_path, {.Read}) or_return
+	defer os.close(snapshot)
+
+	offset: i64
+
+	// Read snapshot header
+	snapshot_header: Snapshot_Header
+	header_bytes := mem.ptr_to_bytes(&snapshot_header)
+	os.read_at(snapshot, header_bytes, offset) or_return
+	offset += size_of(Snapshot_Header)
+
+	region_header: Region_Header
+	for i in 0 ..< snapshot_header.region_count {
+
+		// Read region header
+		header_bytes := mem.ptr_to_bytes(&region_header)
+		os.read_at(snapshot, header_bytes, offset) or_return
+		offset += size_of(Region_Header)
+
+		// Read region name
+		name_bytes := make([]byte, region_header.name_size, hr.allocator)
+		defer delete(name_bytes, hr.allocator)
+		os.read_at(snapshot, name_bytes, offset) or_return
+		offset += cast(i64)region_header.name_size
+		region_name := transmute(string)name_bytes[:]
+
+		// Region data
+		offset += cast(i64)region_header.data_size
+
+		fmt.println("get region size:", region_name, name)
+		if region_name == name {
+			return region_header.data_size, nil
+		}
+	}
+
+	defer fmt.panicf(
+		"[hot_reload], could not find region in snapshot: %v",
+		name,
+	)
+
+	return 0, nil
+}
+
 // returns `fresh` = `true` when booting without a snapshot
 read_snapshot :: proc() -> (fresh: bool, err: os.Error) {
-	assert(hr.region_headers != nil, "[hot-reload] uninitialized")
-	assert(hr.regions != nil, "[hot-reload] uninitialized")
+	assert(hr.region_headers != nil, "[hot_reload] uninitialized")
+	assert(hr.regions != nil, "[hot_reload] uninitialized")
 
 	if !os.exists(hr.snapshot_path) {
 		hr.write_full_snapshot = true
@@ -184,11 +249,11 @@ read_snapshot :: proc() -> (fresh: bool, err: os.Error) {
 	offset += size_of(Snapshot_Header)
 	assert(
 		snapshot_header.magic_string == MAGIC_STRING,
-		"[hot-reload] unknown filetype",
+		"[hot_reload] unknown filetype",
 	)
 	assert(
 		snapshot_header.version == HOT_RELOAD_VERSION,
-		"[hot-reload] incompatible snapshot version",
+		"[hot_reload] incompatible snapshot version",
 	)
 
 	region_header: Region_Header
@@ -217,7 +282,7 @@ read_snapshot :: proc() -> (fresh: bool, err: os.Error) {
 		new_region_header, ok := hr.region_headers[key]
 		if !ok || region_header.data_size != new_region_header.data_size {
 			hr.write_full_snapshot = true
-			fmt.println("[hot-reload] bail loading region:", name)
+			fmt.println("[hot_reload] bail loading region:", name)
 			continue
 		}
 
@@ -244,8 +309,8 @@ set_write_full_snapshot :: proc() {
 
 // Write memory snapshot, save on writes by diff-ing
 write_snapshot :: proc() -> os.Error {
-	assert(hr.region_headers != nil, "[hot-reload] uninitialized")
-	assert(hr.regions != nil, "[hot-reload] uninitialized")
+	assert(hr.region_headers != nil, "[hot_reload] uninitialized")
+	assert(hr.regions != nil, "[hot_reload] uninitialized")
 
 	snapshot: ^os.File
 	if hr.write_full_snapshot || !os.exists(hr.snapshot_path) {

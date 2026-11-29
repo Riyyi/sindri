@@ -520,6 +520,8 @@ format_source :: proc(quiet := false) -> bool {
 // Git pre-commit hook
 
 pre_commit :: proc() {
+	stash_top_before := git_stash_top()
+
 	// Stash additional changes
 	err := brokkr.execute_command(
 		[]string{"git", "stash", "push", "--keep-index", "--quiet"},
@@ -527,16 +529,20 @@ pre_commit :: proc() {
 	if err != nil do os.exit(1)
 
 	// Pop additional changes
-	cleanup :: proc() {
+	cleanup :: proc(pop_stash: bool) {
+		if !pop_stash do return
+
 		err := brokkr.execute_command(
 			[]string{"git", "stash", "pop", "--quiet"},
 		)
 		if err != nil do os.exit(1)
 	}
 
+	pop_stash := git_stash_top() != stash_top_before
+
 	ok := format_source(true)
 	if !ok {
-		cleanup()
+		cleanup(pop_stash)
 		os.exit(1)
 	}
 
@@ -547,7 +553,16 @@ pre_commit :: proc() {
 		os.exit(1)
 	}
 
-	cleanup()
+	cleanup(pop_stash)
+}
+
+// Top stash commit id, or "" when the stash is empty
+git_stash_top :: proc() -> string {
+	out, _, _ := exec(
+		[]string{"git", "rev-parse", "--verify", "--quiet", "refs/stash"},
+		false,
+	)
+	return out
 }
 
 // -----------------------------------------

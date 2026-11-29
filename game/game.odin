@@ -73,59 +73,33 @@ init_once :: proc() {
 	fmt.println("init once")
 
 	g.camera = core.entity_add(engine.entities)
-
 	camera := core.entity_get(engine.entities, g.camera)
 	camera.kind = .Camera
 	camera.pos = {0, 2, 5}
 	camera.rot = {-(25 * math.PI / 180), 0, 0}
+
+	cube_ref := core.asset_load_model(engine.assets, "assets/cube.obj")
+	suzanne_ref := core.asset_load_model(engine.assets, "assets/suzanne.obj")
+
+	g.cube = core.entity_add(engine.entities)
+	cube := core.entity_get(engine.entities, g.cube)
+	cube.kind = .Static
+	cube.pos.x = 0
+	cube.model = cube_ref
+
+	for x in ([]f32{-3, 3, 5, 6, 6.5}) {
+		su := core.entity_add(engine.entities)
+		e := core.entity_get(engine.entities, su)
+		e.kind = .Static
+		e.pos = {x, 0, 0}
+		e.model = suzanne_ref
+	}
 }
 
 init :: proc() {
 	fmt.println("hello from the game!")
 
 	g.should_close = false
-
-	cube_ref := core.asset_load_model(engine.assets, "assets/cube.obj")
-	suzanne_ref := core.asset_load_model(engine.assets, "assets/suzanne.obj")
-
-	cube := core.asset_get(engine.assets, cube_ref).data.(core.Model)
-	suzanne := core.asset_get(engine.assets, suzanne_ref).data.(core.Model)
-
-	g.cube = core.entity_add(engine.entities)
-	g.suzanne1 = core.entity_add(engine.entities)
-	g.suzanne2 = core.entity_add(engine.entities)
-
-	cube_e := core.entity_get(engine.entities, g.cube)
-	suzanne1 := core.entity_get(engine.entities, g.suzanne1)
-	suzanne2 := core.entity_get(engine.entities, g.suzanne2)
-
-	cube_e.kind = .Static
-	suzanne1.kind = .Static
-	suzanne2.kind = .Static
-
-	cube_e.pos.x = 0
-	suzanne1.pos.x = -3
-	suzanne1.pos.x = 3
-
-	platform.create_material("dummy")
-	platform.create_renderable(
-		"assets/cube.obj",
-		cube.vertices,
-		cube.indices,
-		0,
-	)
-	platform.create_renderable(
-		"assets/suzanne.obj",
-		suzanne.vertices,
-		suzanne.indices,
-		3,
-	)
-	platform.create_renderable(
-		"assets/suzanne.obj",
-		suzanne.vertices,
-		suzanne.indices,
-		-3,
-	)
 }
 
 clicked: bool
@@ -168,10 +142,7 @@ update :: proc(dt: f32) {
 	core.camera_update(dt, camera, mouse_delta, sensitivity, move)
 }
 
-render :: proc() {
-	camera := core.entity_get(engine.entities, g.camera)
-	platform.state.camera = {camera.pos, camera.rot}
-}
+render :: proc() {  }
 
 destroy :: proc() {
 	fmt.println("bye")

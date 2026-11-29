@@ -6,7 +6,9 @@
 
 package core
 
+import "core:fmt"
 import "core:math/linalg"
+
 import "sindri:base"
 
 RENDER_INSTANCES_MAX :: 1 << 12 // 4096
@@ -38,30 +40,48 @@ render_packet_build :: proc(
 	packet: ^Render_Packet,
 	allocator := context.temp_allocator,
 ) {
-	for i: u16 = 1; i < min(e.next_unused, RENDER_INSTANCES_MAX); i += 1 {
-		entity := e.entities[i]
+	packet.camera = {}
 
-		if !entity.slot.used do continue
-		if entity.kind == .None do continue
-		if asset_deref(a, entity.model) == ASSET_NIL do continue
+	packet.instances = make([]Render_Instance, RENDER_INSTANCES_MAX, allocator)
+
+	camera_found := false
+	count: Entity_Idx
+	for i: Entity_Idx = 1; i < e.next_unused; i += 1 {
+		entity := &e.entities[i]
+
+		if !entity.slot.used || entity.kind == .None do continue
 
 		if entity.kind == .Camera {
-			packet.camera.pos = entity.pos
-			packet.camera.rot = entity.rot
-		}
-		else {
-			t := linalg.matrix4_translate(entity.pos)
-			r := linalg.matrix4_from_euler_angles_xyz(
-				entity.rot.x,
-				entity.rot.y,
-				entity.rot.z,
-			)
-			s := linalg.matrix4_scale(entity.scale)
-
-			packet.instances[i] = Render_Instance {
-				transform = t * r * s,
-				model     = entity.model,
+			if !camera_found {
+				packet.camera.pos = entity.pos
+				packet.camera.rot = entity.rot
 			}
+			camera_found = true
+			continue
 		}
+
+		if asset_deref(a, entity.model) == ASSET_NIL do continue
+
+		fmt.assertf(
+			count < RENDER_INSTANCES_MAX,
+			"[render] more than %d instances",
+			RENDER_INSTANCES_MAX,
+		)
+
+		packet.instances[count] = Render_Instance {
+			transform = entity_model_matrix(entity),
+			model     = entity.model,
+		}
+		count += 1
 	}
+
+	packet.instances = packet.instances[:count]
+}
+
+@(private = "file")
+entity_model_matrix :: proc(e: ^Entity) -> base.Mat4 {
+	t := linalg.matrix4_translate(e.pos)
+	r := linalg.matrix4_from_euler_angles_xyz(e.rot.x, e.rot.y, e.rot.z)
+	s := linalg.matrix4_scale(e.scale)
+	return t * r * s
 }

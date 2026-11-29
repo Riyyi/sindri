@@ -114,11 +114,10 @@ main :: proc() {
 		api.update(cast(f32)dt)
 		base.snapshot_write()
 
-		// loop through Things, if model -> render
-		// register the Things inside game.odin
-
+		packet: core.Render_Packet
+		core.render_packet_build(assets, entities, &packet)
+		platform.frame(&packet)
 		api.render()
-		platform.frame()
 
 		dt = time.duration_seconds(time.tick_since(start))
 		gt += dt

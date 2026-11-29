@@ -21,14 +21,10 @@ import "sindri:core"
 CAMERA_NEAR :: 0.1
 CAMERA_FAR :: 100
 
+INSTANCE_STRIDE :: 256 // minUniformBufferOffsetAlignment is guaranteed >= 256
+
 // -----------------------------------------
 // Types
-
-// Main camera
-Render_Camera :: struct {
-	pos: base.Vec3,
-	rot: base.Vec3,
-}
 
 // Updated once per frame
 Camera_Uniform :: struct {
@@ -50,15 +46,11 @@ Material :: struct {
 	uniform_buffer: wgpu.Buffer,
 }
 
-Object :: struct {
-	name:           string,
-	bind_group:     wgpu.BindGroup,
-	uniform_buffer: wgpu.Buffer,
-}
-
+// One GPU copy per unique mesh, indexed by Asset_Ref.idx
 Mesh_GPU :: struct {
-	vertex_buffer: wgpu.Buffer,
-	index_buffer:  wgpu.Buffer,
+	gen:           u16,         // Asset_Ref.gen of the data that was uploaded
+	vertex_buffer: wgpu.Buffer, // lazy-loaded
+	index_buffer:  wgpu.Buffer, // lazy-loaded
 	index_count:   u32,
 }
 
@@ -86,18 +78,19 @@ state: struct {
 	depth_texture:              wgpu.Texture,
 	depth_texture_view:         wgpu.TextureView,
 	// ----------------------------------------
-	camera:                     Render_Camera,
 	camera_uniform_buffer:      wgpu.Buffer,
 	camera_bind_group_layout:   wgpu.BindGroupLayout,
 	camera_bind_group:          wgpu.BindGroup,
 	camera_fov:                 f32,
 	// ----------------------------------------
 	material_bind_group_layout: wgpu.BindGroupLayout,
-	materials:                  map[string]Material,
+	default_material:           Material, // one material, baked at init
 	// ----------------------------------------
 	objects_bind_group_layout:  wgpu.BindGroupLayout,
-	objects:                    [dynamic]Object,
-	meshes:                     map[string]Mesh_GPU,
+	meshes:                     [core.ASSETS_MAX]Mesh_GPU, // shadow of the asset store
+	instances_uniform:          wgpu.Buffer,               // every transform, one buffer
+	instances_bind_group:       wgpu.BindGroup,            // bound with a dynamic offset
+	assets:                     ^core.Assets,
 	// ----------------------------------------
 	diffuse_texture:            wgpu.Texture,
 	diffuse_texture_view:       wgpu.TextureView,
@@ -114,9 +107,7 @@ instance_init :: proc(
 ) {
 	state.ctx = context
 
-	state.materials = make(map[string]Material, allocator)
-	state.objects = make([dynamic]Object, allocator)
-	state.meshes = make(map[string]Mesh_GPU, allocator)
+	state.assets = a
 
 	wgpu.SetLogCallback(log_callback, nil)
 	wgpu.SetLogLevel(.Warn)
@@ -158,30 +149,20 @@ instance_destroy :: proc() {
 	wgpu.BindGroupRelease(state.camera_bind_group)
 	wgpu.BindGroupLayoutRelease(state.camera_bind_group_layout)
 
-	if state.materials != nil {
-		for _, m in state.materials {
-			wgpu.BufferRelease(m.uniform_buffer)
-			wgpu.BindGroupRelease(m.bind_group)
+	for &mesh in state.meshes {
+		if mesh.vertex_buffer != nil {
+			wgpu.BufferRelease(mesh.vertex_buffer)
+			wgpu.BufferRelease(mesh.index_buffer)
 		}
-		delete(state.materials)
 	}
-	wgpu.BindGroupLayoutRelease(state.material_bind_group_layout)
 
-	if state.meshes != nil {
-		for _, m in state.meshes {
-			wgpu.BufferRelease(m.vertex_buffer)
-			wgpu.BufferRelease(m.index_buffer)
-		}
-		delete(state.meshes)
-	}
-	if state.objects != nil {
-		for r in state.objects {
-			wgpu.BufferRelease(r.uniform_buffer)
-			wgpu.BindGroupRelease(r.bind_group)
-		}
-		delete(state.objects)
-	}
+	wgpu.BufferRelease(state.instances_uniform)
+	wgpu.BindGroupRelease(state.instances_bind_group)
 	wgpu.BindGroupLayoutRelease(state.objects_bind_group_layout)
+
+	wgpu.BufferRelease(state.default_material.uniform_buffer)
+	wgpu.BindGroupRelease(state.default_material.bind_group)
+	wgpu.BindGroupLayoutRelease(state.material_bind_group_layout)
 
 	wgpu.RenderPipelineRelease(state.pipeline)
 	wgpu.PipelineLayoutRelease(state.pipeline_layout)
@@ -217,7 +198,7 @@ resize :: proc "c" () {
 	create_depth_texture()
 }
 
-frame :: proc "c" () {
+frame :: proc "c" (packet: ^core.Render_Packet) {
 	context = state.ctx
 
 	// Recompute and re-upload the camera matrix every frame, for pos/rot/aspect
@@ -225,6 +206,7 @@ frame :: proc "c" () {
 		state.queue,
 		state.camera_uniform_buffer,
 		framebuffer_aspect(),
+		packet.camera,
 	)
 
 	surface_texture := wgpu.SurfaceGetCurrentTexture(state.surface)
@@ -286,25 +268,40 @@ frame :: proc "c" () {
 		dynamicOffsets = nil, // reuse bind group af different byte offsets, per binding
 	)
 
-	// Uniform group 1, materials
-	m := state.materials["dummy"]
+	// Uniform group 1, the default material
 	wgpu.RenderPassEncoderSetBindGroup(
 		render_pass_encoder,
 		1,
-		m.bind_group,
+		state.default_material.bind_group,
 		dynamicOffsets = nil, // reuse bind group af different byte offsets, per binding
 	)
 
-	// Render all objects
-	for o in state.objects {
-		m := state.meshes[o.name]
+	// Draw every packet instance
+	for &inst, i in packet.instances {
+		m := &state.meshes[inst.model.idx]
 
-		// Uniform group 2, object
+		// Lazy upload, first frame that needs a mesh pays for it
+		if m.gen != inst.model.gen {
+			asset := core.asset_get(state.assets, inst.model)
+			upload_mesh(asset, inst.model, m)
+		}
+		if m.vertex_buffer == nil do continue // logged once in mesh_upload
+
+		// Fill slot i with instance transform
+		wgpu.QueueWriteBuffer(
+			state.queue,
+			state.instances_uniform,
+			cast(u64)i * INSTANCE_STRIDE, // bufferOffset = which slot to fill
+			&inst.transform,
+			size_of(Object_Uniform),
+		)
+
+		// Uniform group 2, this instance's transform
 		wgpu.RenderPassEncoderSetBindGroup(
 			render_pass_encoder,
 			2,
-			o.bind_group,
-			dynamicOffsets = nil, // reuse bind group af different byte offsets, per binding
+			state.instances_bind_group,
+			dynamicOffsets = {cast(u32)(i * INSTANCE_STRIDE)}, // per-draw
 		)
 
 		wgpu.RenderPassEncoderSetVertexBuffer(
@@ -341,156 +338,6 @@ frame :: proc "c" () {
 
 	wgpu.QueueSubmit(state.queue, {command_buffer})
 	wgpu.SurfacePresent(state.surface)
-}
-
-create_material :: proc(name: string) {
-	if name in state.materials do return
-
-	uniform_buffer := wgpu.DeviceCreateBuffer(
-		state.device,
-		&{
-			label = "material uniform",
-			usage = {.Uniform, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)size_of(Material_Uniform),
-		},
-	)
-
-	uniform := Material_Uniform{}
-
-	// bufferOffset = offset into buffer to start from
-	wgpu.QueueWriteBuffer(
-		state.queue,
-		uniform_buffer,
-		0,
-		&uniform,
-		size_of(Material_Uniform),
-	)
-
-	entries := [?]wgpu.BindGroupEntry {
-		{
-			binding = 0, // slot 0
-			buffer  = uniform_buffer,
-			offset  = 0, // offset into buffer to start from
-			size    = cast(u64)size_of(Material_Uniform),
-		},
-	}
-	bind_group := wgpu.DeviceCreateBindGroup(
-		state.device,
-		&{
-			label = "material bind group",
-			layout = state.material_bind_group_layout,
-			entryCount = len(entries),
-			entries = raw_data(entries[:]),
-		},
-	)
-
-	state.materials[name] = {
-		bind_group     = bind_group,
-		uniform_buffer = uniform_buffer,
-	}
-}
-
-render_load_asset :: proc(vertices: []core.Vertex, indices: []u16) {
-	//..
-}
-
-create_renderable :: proc(
-	name: string,
-	vertices: []core.Vertex,
-	indices: []u16,
-	x_offset: f32,
-) {
-	uniform_buffer := wgpu.DeviceCreateBuffer(
-		state.device,
-		&{
-			label = "object uniform",
-			usage = {.Uniform, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)size_of(Object_Uniform),
-		},
-	)
-
-	uniform := Object_Uniform {
-		// transform = linalg.identity(base.Mat4)
-		transform = linalg.matrix4_translate(base.Vec3{x_offset, 0, 0}),
-	}
-
-	// bufferOffset = offset into buffer to start from
-	wgpu.QueueWriteBuffer(
-		state.queue,
-		uniform_buffer,
-		0,
-		&uniform,
-		size_of(Object_Uniform),
-	)
-
-	entries := [?]wgpu.BindGroupEntry {
-		{
-			binding = 0, // slot 0
-			buffer  = uniform_buffer,
-			offset  = 0, // offset into buffer to start from
-			size    = cast(u64)size_of(Object_Uniform),
-		},
-	}
-	bind_group := wgpu.DeviceCreateBindGroup(
-		state.device,
-		&{
-			label = "object bind group",
-			layout = state.objects_bind_group_layout,
-			entryCount = len(entries),
-			entries = raw_data(entries[:]),
-		},
-	)
-
-	append(
-		&state.objects,
-		Object {
-			name = name,
-			bind_group = bind_group,
-			uniform_buffer = uniform_buffer,
-		},
-	)
-
-	if name in state.meshes do return
-
-	vertex_buffer := wgpu.DeviceCreateBuffer(
-		state.device,
-		&{
-			label = "vertex buffer",
-			usage = {.Vertex, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)(len(vertices) * size_of(core.Vertex)),
-		},
-	)
-
-	wgpu.QueueWriteBuffer(
-		state.queue,
-		vertex_buffer,
-		0,
-		raw_data(vertices),
-		cast(uint)(len(vertices) * size_of(core.Vertex)),
-	)
-
-	index_buffer := wgpu.DeviceCreateBuffer(
-		state.device,
-		&{
-			label = "index buffer",
-			usage = {.Index, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)(len(indices) * size_of(u16)),
-		},
-	)
-
-	wgpu.QueueWriteBuffer(
-		state.queue,
-		index_buffer,
-		0,
-		raw_data(indices),
-		cast(uint)(len(indices) * size_of(u16)),
-	)
-
-	state.meshes[name] = {
-		vertex_buffer = vertex_buffer,
-		index_buffer  = index_buffer,
-		index_count   = cast(u32)len(indices),
-	}
 }
 
 // -----------------------------------------
@@ -569,12 +416,15 @@ on_device :: proc "c" (
 	%s
 	%s
 
+	// Changes every frame
 	@group(0) @binding(0) var<uniform> c: Camera;
-	@group(0) @binding(1) var t_diffuse: texture_2d<f32>;
-	@group(0) @binding(2) var s_diffuse: sampler;
 
+	// Changes per material
 	@group(1) @binding(0) var<uniform> m: Material;
+	@group(1) @binding(1) var t_diffuse: texture_2d<f32>;
+	@group(1) @binding(2) var s_diffuse: sampler;
 
+	// Changes per instance
 	@group(2) @binding(0) var<uniform> r: Renderable;
 
 	%s
@@ -636,20 +486,6 @@ on_device :: proc "c" (
 				minBindingSize = cast(u64)size_of(Camera_Uniform),
 			},
 		},
-		{
-			binding = 1, // slot 1
-			visibility = {.Fragment},
-			texture = {
-				sampleType = .Float,
-				viewDimension = ._2D,
-				multisampled = false,
-			},
-		},
-		{
-			binding = 2, // slot 2
-			visibility = {.Fragment},
-			sampler = {type = .Filtering},
-		},
 	}
 	state.camera_bind_group_layout = wgpu.DeviceCreateBindGroupLayout(
 		state.device,
@@ -672,6 +508,20 @@ on_device :: proc "c" (
 				minBindingSize = cast(u64)size_of(Material_Uniform),
 			},
 		},
+		{
+			binding = 1, // slot 1
+			visibility = {.Fragment},
+			texture = {
+				sampleType = .Float,
+				viewDimension = ._2D,
+				multisampled = false,
+			},
+		},
+		{
+			binding = 2, // slot 2
+			visibility = {.Fragment},
+			sampler = {type = .Filtering},
+		},
 	}
 	state.material_bind_group_layout = wgpu.DeviceCreateBindGroupLayout(
 		state.device,
@@ -690,8 +540,9 @@ on_device :: proc "c" (
 			binding = 0, // slot 0
 			visibility = {.Vertex},
 			buffer = {
-				type = .Uniform,
-				minBindingSize = cast(u64)size_of(Object_Uniform),
+				type             = .Uniform,
+				minBindingSize   = cast(u64)size_of(Object_Uniform),
+				hasDynamicOffset = true, // per-draw offset in SetBindGroup
 			},
 		},
 	}
@@ -771,23 +622,99 @@ on_device :: proc "c" (
 	// ----------------------------------------
 	// Camera bind group
 
-	bind_group_entries := [?]wgpu.BindGroupEntry {
+	camera_entries := [?]wgpu.BindGroupEntry {
 		{
 			binding = 0, // slot 0
 			buffer  = state.camera_uniform_buffer,
 			offset  = 0, // offset into buffer to start from
 			size    = cast(u64)size_of(Camera_Uniform),
 		},
-		{binding = 1, textureView = state.diffuse_texture_view},
-		{binding = 2, sampler = state.diffuse_sampler},
 	}
 	state.camera_bind_group = wgpu.DeviceCreateBindGroup(
 		state.device,
 		&{
 			label = "camera bind group",
 			layout = state.camera_bind_group_layout,
-			entryCount = len(bind_group_entries),
-			entries = raw_data(bind_group_entries[:]),
+			entryCount = len(camera_entries),
+			entries = raw_data(camera_entries[:]),
+		},
+	)
+
+	// ----------------------------------------
+	// Material bind group; default material, baked once
+
+	material_uniform_buffer := wgpu.DeviceCreateBuffer(
+		state.device,
+		&{
+			label = "material uniform",
+			usage = {.Uniform, .CopyDst}, // shader reads, queue writes
+			size  = cast(u64)size_of(Material_Uniform),
+		},
+	)
+	material_uniform := Material_Uniform{}
+	wgpu.QueueWriteBuffer(
+		state.queue,
+		material_uniform_buffer,
+		0, // bufferOffset = offset into buffer to start from
+		&material_uniform,
+		size_of(Material_Uniform),
+	)
+
+	material_entries := [?]wgpu.BindGroupEntry {
+		{
+			binding = 0, // slot 0
+			buffer  = material_uniform_buffer,
+			offset  = 0,
+			size    = cast(u64)size_of(Material_Uniform),
+		},
+		{binding = 1, textureView = state.diffuse_texture_view},
+		{binding = 2, sampler = state.diffuse_sampler},
+	}
+	material_bind_group := wgpu.DeviceCreateBindGroup(
+		state.device,
+		&{
+			label = "material bind group",
+			layout = state.material_bind_group_layout,
+			entryCount = len(material_entries),
+			entries = raw_data(material_entries[:]),
+		},
+	)
+	state.default_material = {
+		bind_group     = material_bind_group,
+		uniform_buffer = material_uniform_buffer,
+	}
+
+	// ----------------------------------------
+	// Instances bind group; one buffer and bind group with dynamic offsets
+
+	state.instances_uniform = wgpu.DeviceCreateBuffer(
+		state.device,
+		&{
+			label = "instances uniform",
+			usage = {.Uniform, .CopyDst},                                   // shader reads, queue writes
+			size  = cast(u64)(core.RENDER_INSTANCES_MAX * INSTANCE_STRIDE), // 1 MiB
+		},
+	)
+	assert(
+		size_of(Object_Uniform) < INSTANCE_STRIDE,
+		"[wgpu] uniform grew past instance stride",
+	)
+
+	instance_entries := [?]wgpu.BindGroupEntry {
+		{
+			binding = 0, // slot 0
+			buffer  = state.instances_uniform,
+			offset  = 0,                                // window base; the dynamic offset slides it per draw
+			size    = cast(u64)size_of(Object_Uniform), // NOTE: one window, not the full buffer
+		},
+	}
+	state.instances_bind_group = wgpu.DeviceCreateBindGroup(
+		state.device,
+		&{
+			label = "instances bind group",
+			layout = state.objects_bind_group_layout,
+			entryCount = len(instance_entries),
+			entries = raw_data(instance_entries[:]),
 		},
 	)
 }
@@ -886,7 +813,7 @@ camera_perspective :: proc(fovy_degrees, aspect, near, far: f32) -> base.Mat4 {
 }
 
 @(private = "file")
-camera_mvp :: proc(aspect: f32) -> base.Mat4 {
+camera_mvp :: proc(aspect: f32, camera: core.Render_Camera) -> base.Mat4 {
 	projection := camera_perspective(
 		state.camera_fov,
 		aspect,
@@ -894,29 +821,87 @@ camera_mvp :: proc(aspect: f32) -> base.Mat4 {
 		CAMERA_FAR,
 	)
 
-	yaw := linalg.matrix4_rotate(state.camera.rot.y, {0, 1, 0})
-	pitch := linalg.matrix4_rotate(state.camera.rot.x, {1, 0, 0})
+	yaw := linalg.matrix4_rotate(camera.rot.y, {0, 1, 0})
+	pitch := linalg.matrix4_rotate(camera.rot.x, {1, 0, 0})
 	rotation := yaw * pitch
 
 	forward := (rotation * base.Vec4{0, 0, -1, 0}).xyz
 	up := (rotation * base.Vec4{0, 1, 0, 0}).xyz
 
-	view := linalg.matrix4_look_at_f32(
-		state.camera.pos,
-		state.camera.pos + forward,
-		up,
-	)
+	view := linalg.matrix4_look_at_f32(camera.pos, camera.pos + forward, up)
 	// model = identity: the loader already centered the model at the origin
 	return projection * view // * model
 }
 
 @(private = "file")
-upload_camera :: proc(queue: wgpu.Queue, buffer: wgpu.Buffer, aspect: f32) {
+upload_camera :: proc(
+	queue: wgpu.Queue,
+	buffer: wgpu.Buffer,
+	aspect: f32,
+	camera: core.Render_Camera,
+) {
 	uniforms := Camera_Uniform {
-		mvp = camera_mvp(aspect),
+		mvp = camera_mvp(aspect, camera),
 	}
 	// bufferOffset = offset into buffer to start from
 	wgpu.QueueWriteBuffer(queue, buffer, 0, &uniforms, size_of(Camera_Uniform))
+}
+
+// Upload mesh per (idx, gen) pair, `mesh` is the shadow-table slot
+@(private = "file")
+upload_mesh :: proc(a: ^core.Asset, ref: core.Asset_Ref, mesh: ^Mesh_GPU) {
+	// Release previous GPU copies
+	if mesh.vertex_buffer != nil {
+		wgpu.BufferRelease(mesh.vertex_buffer)
+		wgpu.BufferRelease(mesh.index_buffer)
+		mesh.vertex_buffer = nil
+		mesh.index_buffer = nil
+	}
+
+	mesh.gen = ref.gen // consumed, even if the data turns out missing
+
+	model, model_ok := a.data.(core.Model)
+	if !model_ok || len(model.vertices) == 0 {
+		fmt.eprintfln(
+			"[wgpu] model idx %d has no vertex data, skipping",
+			ref.idx,
+		)
+		return
+	}
+
+	mesh.vertex_buffer = wgpu.DeviceCreateBuffer(
+		state.device,
+		&{
+			label = "mesh vertices",
+			usage = {.Vertex, .CopyDst}, // shader reads, queue writes
+			size  = cast(u64)(len(model.vertices) * size_of(core.Vertex)),
+		},
+	)
+	wgpu.QueueWriteBuffer(
+		state.queue,
+		mesh.vertex_buffer,
+		0, // bufferOffset = offset into buffer to start from
+		raw_data(model.vertices),
+		cast(uint)(len(model.vertices) * size_of(core.Vertex)),
+	)
+
+	mesh.index_buffer = wgpu.DeviceCreateBuffer(
+		state.device,
+		&{
+			label = "mesh indices",
+			usage = {.Index, .CopyDst}, // shader reads, queue writes
+			size  = cast(u64)(len(model.indices) * size_of(u16)),
+		},
+	)
+	wgpu.QueueWriteBuffer(
+		state.queue,
+		mesh.index_buffer,
+		0,
+		raw_data(model.indices),
+		cast(uint)(len(model.indices) * size_of(u16)),
+	)
+
+	mesh.index_count = cast(u32)len(model.indices)
 }
 
 // Test 256x256 checkerboard texture, uploaded once

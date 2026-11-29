@@ -21,8 +21,6 @@ Game_Memory :: struct {
 	should_close: bool,
 	camera:       core.Entity_Ref,
 	cube:         core.Entity_Ref,
-	suzanne1:     core.Entity_Ref,
-	suzanne2:     core.Entity_Ref,
 }
 
 Test_Memory :: struct {
@@ -140,6 +138,10 @@ update :: proc(dt: f32) {
 	if platform.os_key_state(.Key_Space) == .Press do move.up += 1
 	if platform.os_key_state(.Key_Left_Shift) == .Press do move.up -= 1
 	core.camera_update(dt, camera, mouse_delta, sensitivity, move)
+
+	// Rotate cube
+	cube := core.entity_get(engine.entities, g.cube)
+	cube.rot.y += .4 * dt
 }
 
 render :: proc() {  }

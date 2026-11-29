@@ -20,6 +20,9 @@ import "sindri:platform"
 Game_Memory :: struct {
 	should_close: bool,
 	camera:       core.Entity_Ref,
+	cube:         core.Entity_Ref,
+	suzanne1:     core.Entity_Ref,
+	suzanne2:     core.Entity_Ref,
 }
 
 Test_Memory :: struct {
@@ -72,6 +75,7 @@ init_once :: proc() {
 	g.camera = core.entity_add(engine.entities)
 
 	camera := core.entity_get(engine.entities, g.camera)
+	camera.kind = .Camera
 	camera.pos = {0, 2, 5}
 	camera.rot = {-(25 * math.PI / 180), 0, 0}
 }
@@ -86,6 +90,22 @@ init :: proc() {
 
 	cube := core.asset_get(engine.assets, cube_ref).data.(core.Model)
 	suzanne := core.asset_get(engine.assets, suzanne_ref).data.(core.Model)
+
+	g.cube = core.entity_add(engine.entities)
+	g.suzanne1 = core.entity_add(engine.entities)
+	g.suzanne2 = core.entity_add(engine.entities)
+
+	cube_e := core.entity_get(engine.entities, g.cube)
+	suzanne1 := core.entity_get(engine.entities, g.suzanne1)
+	suzanne2 := core.entity_get(engine.entities, g.suzanne2)
+
+	cube_e.kind = .Static
+	suzanne1.kind = .Static
+	suzanne2.kind = .Static
+
+	cube_e.pos.x = 0
+	suzanne1.pos.x = -3
+	suzanne1.pos.x = 3
 
 	platform.create_material("dummy")
 	platform.create_renderable(
@@ -138,7 +158,14 @@ update :: proc(dt: f32) {
 	// Update camera
 	camera := core.entity_get(engine.entities, g.camera)
 	sensitivity := base.settings().mouse_sensitivity
-	core.camera_update(dt, camera, mouse_delta, sensitivity)
+	move: core.Camera_Move
+	if platform.os_key_state(.Key_W) == .Press do move.forward += 1
+	if platform.os_key_state(.Key_S) == .Press do move.forward -= 1
+	if platform.os_key_state(.Key_D) == .Press do move.right += 1
+	if platform.os_key_state(.Key_A) == .Press do move.right -= 1
+	if platform.os_key_state(.Key_Space) == .Press do move.up += 1
+	if platform.os_key_state(.Key_Left_Shift) == .Press do move.up -= 1
+	core.camera_update(dt, camera, mouse_delta, sensitivity, move)
 }
 
 render :: proc() {

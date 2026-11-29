@@ -10,9 +10,17 @@ import "core:math"
 import "core:math/linalg"
 
 import "sindri:base"
-import "sindri:platform"
 
 CAMERA_SPEED :: 5
+
+// -----------------------------------------
+// Types
+
+Camera_Move :: struct {
+	forward: f32, // +1 toward look direction, -1 away
+	right:   f32, // +1 strafe right,          -1 left
+	up:      f32, // +1 world-up,              -1 down
+}
 
 // -----------------------------------------
 // Public functions
@@ -21,7 +29,8 @@ camera_update :: proc(
 	dt: f32,
 	camera: ^Entity,
 	mouse_delta: base.Vec2,
-	sensitivity: f32 = 0.005,
+	sensitivity: f32,
+	move: Camera_Move,
 ) {
 	// Look
 	camera.rot.y -= mouse_delta.x * sensitivity
@@ -29,20 +38,16 @@ camera_update :: proc(
 	camera.rot.x = clamp(camera.rot.x, -math.PI / 2 + 0.01, math.PI / 2 - 0.01)
 
 	// Move (yaw-relative, world-Y up)
-	yaw := linalg.matrix4_rotate(camera.rot.y, {0, 1, 0})
-	forward := (yaw * base.Vec4{0, 0, -1, 0}).xyz
-	right := (yaw * base.Vec4{1, 0, 0, 0}).xyz
+	up := base.Vec3{0, 1, 0} // +y
+	yaw := linalg.matrix4_rotate(camera.rot.y, up)
+	forward := (yaw * base.Vec4{0, 0, -1, 0}).xyz // -z
+	right := (yaw * base.Vec4{1, 0, 0, 0}).xyz    // +x
 
-	move := base.Vec3{0, 0, 0}
-	if platform.os_key_state(.Key_W) == .Press do move += forward
-	if platform.os_key_state(.Key_S) == .Press do move -= forward
-	if platform.os_key_state(.Key_A) == .Press do move -= right
-	if platform.os_key_state(.Key_D) == .Press do move += right
-	if platform.os_key_state(.Key_Space) == .Press do move += base.Vec3{0, 1, 0}
-	if platform.os_key_state(.Key_Left_Shift) == .Press do move -= base.Vec3{0, 1, 0}
+	world_move :=
+		(forward * move.forward) + (right * move.right) + (up * move.up)
 
-	if move != {0, 0, 0} {
-		move = linalg.normalize(move) * CAMERA_SPEED
-		camera.pos += move * dt
+	if world_move != {0, 0, 0} {
+		world_move = linalg.normalize(world_move) * CAMERA_SPEED
+		camera.pos += world_move * dt
 	}
 }

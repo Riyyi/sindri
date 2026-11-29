@@ -16,6 +16,7 @@ import "core:slice"
 import "wgpu:wgpu"
 
 import "sindri:base"
+import "sindri:core"
 
 CAMERA_NEAR :: 0.1
 CAMERA_FAR :: 100
@@ -24,7 +25,7 @@ CAMERA_FAR :: 100
 // Types
 
 // Main camera
-Camera :: struct {
+Render_Camera :: struct {
 	pos: base.Vec3,
 	rot: base.Vec3,
 }
@@ -41,7 +42,7 @@ Material_Uniform :: struct {
 
 // Updated once per mesh
 Object_Uniform :: struct {
-	transform: base.Mat4,
+	transform: base.Mat4, // TODO: Change to translate+rot+scale, transform calc in shader
 }
 
 Material :: struct {
@@ -55,7 +56,7 @@ Object :: struct {
 	uniform_buffer: wgpu.Buffer,
 }
 
-Mesh :: struct {
+Mesh_GPU :: struct {
 	vertex_buffer: wgpu.Buffer,
 	index_buffer:  wgpu.Buffer,
 	index_count:   u32,
@@ -85,7 +86,7 @@ state: struct {
 	depth_texture:              wgpu.Texture,
 	depth_texture_view:         wgpu.TextureView,
 	// ----------------------------------------
-	camera:                     Camera,
+	camera:                     Render_Camera,
 	camera_uniform_buffer:      wgpu.Buffer,
 	camera_bind_group_layout:   wgpu.BindGroupLayout,
 	camera_bind_group:          wgpu.BindGroup,
@@ -96,7 +97,7 @@ state: struct {
 	// ----------------------------------------
 	objects_bind_group_layout:  wgpu.BindGroupLayout,
 	objects:                    [dynamic]Object,
-	meshes:                     map[string]Mesh,
+	meshes:                     map[string]Mesh_GPU,
 	// ----------------------------------------
 	diffuse_texture:            wgpu.Texture,
 	diffuse_texture_view:       wgpu.TextureView,
@@ -107,6 +108,7 @@ state: struct {
 // Constructor/destructor
 
 instance_init :: proc(
+	a: ^core.Assets,
 	settings: base.Settings,
 	allocator := context.allocator,
 ) {
@@ -114,7 +116,7 @@ instance_init :: proc(
 
 	state.materials = make(map[string]Material, allocator)
 	state.objects = make([dynamic]Object, allocator)
-	state.meshes = make(map[string]Mesh, allocator)
+	state.meshes = make(map[string]Mesh_GPU, allocator)
 
 	wgpu.SetLogCallback(log_callback, nil)
 	wgpu.SetLogLevel(.Warn)
@@ -388,9 +390,13 @@ create_material :: proc(name: string) {
 	}
 }
 
+render_load_asset :: proc(vertices: []core.Vertex, indices: []u16) {
+	//..
+}
+
 create_renderable :: proc(
 	name: string,
-	vertices: []base.Vertex,
+	vertices: []core.Vertex,
 	indices: []u16,
 	x_offset: f32,
 ) {
@@ -451,7 +457,7 @@ create_renderable :: proc(
 		&{
 			label = "vertex buffer",
 			usage = {.Vertex, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)(len(vertices) * size_of(base.Vertex)),
+			size  = cast(u64)(len(vertices) * size_of(core.Vertex)),
 		},
 	)
 
@@ -460,7 +466,7 @@ create_renderable :: proc(
 		vertex_buffer,
 		0,
 		raw_data(vertices),
-		cast(uint)(len(vertices) * size_of(base.Vertex)),
+		cast(uint)(len(vertices) * size_of(core.Vertex)),
 	)
 
 	index_buffer := wgpu.DeviceCreateBuffer(
@@ -545,7 +551,7 @@ on_device :: proc "c" (
 	camera_struct := to_wgsl_struct(Camera_Uniform, "Camera")
 	defer delete(camera_struct)
 	vertex_input_struct := to_wgsl_struct(
-		base.Vertex,
+		core.Vertex,
 		"VertexInput",
 		locations = true,
 	)
@@ -707,11 +713,11 @@ on_device :: proc "c" (
 	// ----------------------------------------
 	// Buffer shape
 
-	vertex_attributes := to_vertex_attributes(base.Vertex)
+	vertex_attributes := to_vertex_attributes(core.Vertex)
 
 	vertex_layout := wgpu.VertexBufferLayout {
 			stepMode       = .Vertex,
-			arrayStride    = size_of(base.Vertex),
+			arrayStride    = size_of(core.Vertex),
 			attributeCount = len(vertex_attributes),
 			attributes     = raw_data(vertex_attributes),
 		}

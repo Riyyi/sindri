@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+// OurMachinery style slot map (fast enough for ~50-100k x00 byte entries)
+
 package core
 
 import "base:runtime"
@@ -21,8 +23,14 @@ DIGEST :: xxhash.XXH64_hash
 // -----------------------------------------
 // Types
 
+Vertex :: struct #align (4) {
+	pos: base.Vec3,
+	col: base.Vec3,
+	uv:  base.Vec2, // texture coordinate
+}
+
 Model :: struct {
-	vertices: []base.Vertex,
+	vertices: []Vertex,
 	indices:  []u16,
 	// Some file formats embed their texture
 	// texture: ^Texture2D,
@@ -45,6 +53,7 @@ Asset_Ref :: struct {
 }
 
 Asset_Kind :: enum {
+	None = 0,
 	Model,
 	Texture,
 }

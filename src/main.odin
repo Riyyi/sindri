@@ -56,16 +56,16 @@ main :: proc() {
 	platform.os_set_mouse_capture(settings.mouse_captured)
 	defer platform.os_destroy()
 
-	// Initialize GPU resources
-	platform.instance_init(settings, allocator)
-	defer platform.instance_destroy()
-
 	// Assets
 	assets := new(core.Assets, allocator)
 	defer free(assets, allocator)
 	defer core.assets_destroy(assets)
 
-	// Large Array of Things
+	// Initialize GPU resources
+	platform.instance_init(assets, settings, allocator)
+	defer platform.instance_destroy()
+
+	// Large Array of Entities
 	entities := new(core.Entities, allocator)
 	defer free(entities, allocator)
 
@@ -77,9 +77,9 @@ main :: proc() {
 	api.register_api(&engine_api)
 
 	// Register memory regions
-	asset_size, a_err := base.snapshot_region_size("assets") // dynamic size
-	if asset_size == 0 do asset_size = core.asset_memory_size(assets)
+	asset_size, a_err := base.snapshot_region_size("assets")    // dynamic size
 	entity_size, e_err := base.snapshot_region_size("entities") // dynamic size
+	if asset_size == 0 do asset_size = core.asset_memory_size(assets)
 	if entity_size == 0 do entity_size = core.entity_memory_size(entities)
 	base.snapshot_register_region("assets", assets, asset_size)
 	base.snapshot_register_region("entities", entities, entity_size)
@@ -131,6 +131,8 @@ main :: proc() {
 
 		if api.force_reload() do base.force_reload()
 		if api.force_restart() do base.force_restart()
+
+		free_all(context.temp_allocator)
 	}
 }
 

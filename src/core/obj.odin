@@ -21,7 +21,7 @@ load_obj_model :: proc(
 	path: string,
 	allocator := context.allocator,
 ) -> (
-	vertices: []base.Vertex,
+	vertices: []Vertex,
 	indices: []u16,
 	ok: bool,
 ) {
@@ -35,7 +35,7 @@ load_obj_model :: proc(
 	positions: [dynamic]base.Vec3
 	uvs: [dynamic]base.Vec2
 	normals: [dynamic]base.Vec3
-	temp_vertices: [dynamic]base.Vertex
+	temp_vertices: [dynamic]Vertex
 	temp_indices: [dynamic]u16
 	defer {
 		delete(positions)
@@ -111,11 +111,7 @@ load_obj_model :: proc(
 
 					append(
 						&temp_vertices,
-						base.Vertex {
-							pos = positions[vi],
-							col = {1, 1, 1},
-							uv = uv,
-						},
+						Vertex{pos = positions[vi], col = {1, 1, 1}, uv = uv},
 					)
 					append(&face_indices, cast(u16)(len(temp_vertices) - 1))
 				}
@@ -149,7 +145,7 @@ load_obj_model :: proc(
 		v.pos = (v.pos - center) * scale
 	}
 
-	vertices = make([]base.Vertex, len(temp_vertices), allocator)
+	vertices = make([]Vertex, len(temp_vertices), allocator)
 	indices = make([]u16, len(temp_indices), allocator)
 	copy(vertices, temp_vertices[:])
 	copy(indices, temp_indices[:])

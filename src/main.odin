@@ -9,10 +9,11 @@ package sindri
 import "core:fmt"
 import "core:time"
 
-import "game:game"
 import "sindri:base"
-import "sindri:core"
+import "sindri:engine"
 import "sindri:platform"
+
+import "game:game"
 
 VERSION :: #config(VERSION, "dev")
 
@@ -36,7 +37,7 @@ main :: proc() {
 	defer base.hot_reload_destroy()
 
 	// Load game API & settings
-	api := game.api()
+	api := game.api_get()
 	defer api.destroy()
 	settings := base.settings()
 
@@ -57,20 +58,20 @@ main :: proc() {
 	defer platform.os_destroy()
 
 	// Assets
-	assets := new(core.Assets, allocator)
+	assets := new(engine.Assets, allocator)
 	defer free(assets, allocator)
-	defer core.assets_destroy(assets)
+	defer engine.assets_destroy(assets)
 
 	// Initialize GPU resources
 	platform.instance_init(assets, settings, allocator)
 	defer platform.instance_destroy()
 
 	// Large Array of Entities
-	entities := new(core.Entities, allocator)
+	entities := new(engine.Entities, allocator)
 	defer free(entities, allocator)
 
 	// Register engine API
-	engine_api := core.Engine_API {
+	engine_api := engine.Engine_API {
 		assets   = assets,
 		entities = entities,
 	}
@@ -79,8 +80,8 @@ main :: proc() {
 	// Register memory regions
 	asset_size, a_err := base.snapshot_region_size("assets")    // dynamic size
 	entity_size, e_err := base.snapshot_region_size("entities") // dynamic size
-	if asset_size == 0 do asset_size = core.asset_memory_size(assets)
-	if entity_size == 0 do entity_size = core.entity_memory_size(entities)
+	if asset_size == 0 do asset_size = engine.asset_memory_size(assets)
+	if entity_size == 0 do entity_size = engine.entity_memory_size(entities)
 	base.snapshot_register_region("assets", assets, asset_size)
 	base.snapshot_register_region("entities", entities, entity_size)
 	api.register_memory()
@@ -95,7 +96,7 @@ main :: proc() {
 		api.init_once()
 	}
 	else {
-		core.asset_reload_after_hot_reload(assets, "assets")
+		engine.asset_reload_after_hot_reload(assets, "assets")
 	}
 	api.init()
 
@@ -114,8 +115,8 @@ main :: proc() {
 		api.update(cast(f32)dt)
 		base.snapshot_write()
 
-		packet: core.Render_Packet
-		core.render_packet_build(assets, entities, &packet)
+		packet: engine.Render_Packet
+		engine.render_packet_build(assets, entities, &packet)
 		platform.frame(&packet)
 		api.render()
 

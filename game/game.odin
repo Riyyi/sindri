@@ -11,7 +11,7 @@ import "core:math"
 import "core:time"
 
 import "sindri:base"
-import "sindri:core"
+import "sindri:engine"
 import "sindri:platform"
 
 // -----------------------------------------
@@ -19,8 +19,8 @@ import "sindri:platform"
 
 Game_Memory :: struct {
 	should_close: bool,
-	camera:       core.Entity_Ref,
-	cube:         core.Entity_Ref,
+	camera:       engine.Entity_Ref,
+	cube:         engine.Entity_Ref,
 }
 
 Test_Memory :: struct {
@@ -34,9 +34,9 @@ Test_Memory :: struct {
 g: Game_Memory
 t: Test_Memory
 
-engine: ^core.Engine_API
+api: ^engine.Engine_API
 
-game_api := core.Game_API {
+game_api := engine.Game_API {
 	register_api    = register_api,
 	register_memory = register_memory,
 	init_once       = init_once,
@@ -54,12 +54,12 @@ mouse_last: base.Vec2
 // -----------------------------------------
 // Public functions
 
-api :: proc() -> ^core.Game_API {
+api_get :: proc() -> ^engine.Game_API {
 	return &game_api
 }
 
-register_api :: proc(api: ^core.Engine_API) {
-	engine = api
+register_api :: proc(engine_api: ^engine.Engine_API) {
+	api = engine_api
 }
 
 register_memory :: proc() {
@@ -70,24 +70,24 @@ register_memory :: proc() {
 init_once :: proc() {
 	fmt.println("init once")
 
-	g.camera = core.entity_add(engine.entities)
-	camera := core.entity_get(engine.entities, g.camera)
+	g.camera = engine.entity_add(api.entities)
+	camera := engine.entity_get(api.entities, g.camera)
 	camera.kind = .Camera
 	camera.pos = {0, 2, 5}
 	camera.rot = {-(25 * math.PI / 180), 0, 0}
 
-	cube_ref := core.asset_load_model(engine.assets, "assets/cube.obj")
-	suzanne_ref := core.asset_load_model(engine.assets, "assets/suzanne.obj")
+	cube_ref := engine.asset_load_model(api.assets, "assets/cube.obj")
+	suzanne_ref := engine.asset_load_model(api.assets, "assets/suzanne.obj")
 
-	g.cube = core.entity_add(engine.entities)
-	cube := core.entity_get(engine.entities, g.cube)
+	g.cube = engine.entity_add(api.entities)
+	cube := engine.entity_get(api.entities, g.cube)
 	cube.kind = .Static
 	cube.pos.x = 0
 	cube.model = cube_ref
 
 	for x in ([]f32{-3, 3, 5, 6, 6.5}) {
-		su := core.entity_add(engine.entities)
-		e := core.entity_get(engine.entities, su)
+		su := engine.entity_add(api.entities)
+		e := engine.entity_get(api.entities, su)
 		e.kind = .Static
 		e.pos = {x, 0, 0}
 		e.model = suzanne_ref
@@ -128,19 +128,19 @@ update :: proc(dt: f32) {
 	mouse_last = pos
 
 	// Update camera
-	camera := core.entity_get(engine.entities, g.camera)
+	camera := engine.entity_get(api.entities, g.camera)
 	sensitivity := base.settings().mouse_sensitivity
-	move: core.Camera_Move
+	move: engine.Camera_Move
 	if platform.os_key_state(.Key_W) == .Press do move.forward += 1
 	if platform.os_key_state(.Key_S) == .Press do move.forward -= 1
 	if platform.os_key_state(.Key_D) == .Press do move.right += 1
 	if platform.os_key_state(.Key_A) == .Press do move.right -= 1
 	if platform.os_key_state(.Key_Space) == .Press do move.up += 1
 	if platform.os_key_state(.Key_Left_Shift) == .Press do move.up -= 1
-	core.camera_update(dt, camera, mouse_delta, sensitivity, move)
+	engine.camera_update(dt, camera, mouse_delta, sensitivity, move)
 
 	// Rotate cube
-	cube := core.entity_get(engine.entities, g.cube)
+	cube := engine.entity_get(api.entities, g.cube)
 	cube.rot.y += .4 * dt
 }
 

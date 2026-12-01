@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-package core
+package engine
 
 import "core:math"
 import "core:math/linalg"

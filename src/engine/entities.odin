@@ -12,7 +12,7 @@
 // - Intrusive lists and trees
 // - Fat structs (SoA, AoS, byte soup)
 
-package core
+package engine
 
 import "sindri:base"
 

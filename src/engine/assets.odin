@@ -6,7 +6,7 @@
 
 // OurMachinery style slot map (fast enough for ~50-100k x00 byte entries)
 
-package core
+package engine
 
 import "base:runtime"
 import "core:fmt"

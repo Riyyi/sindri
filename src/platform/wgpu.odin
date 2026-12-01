@@ -16,7 +16,7 @@ import "core:slice"
 import "wgpu:wgpu"
 
 import "sindri:base"
-import "sindri:core"
+import "sindri:engine"
 
 CAMERA_NEAR :: 0.1
 CAMERA_FAR :: 100
@@ -87,10 +87,10 @@ state: struct {
 	default_material:           Material, // one material, baked at init
 	// ----------------------------------------
 	objects_bind_group_layout:  wgpu.BindGroupLayout,
-	meshes:                     [core.ASSETS_MAX]Mesh_GPU, // shadow of the asset store
-	instances_uniform:          wgpu.Buffer,               // every transform, one buffer
-	instances_bind_group:       wgpu.BindGroup,            // bound with a dynamic offset
-	assets:                     ^core.Assets,
+	meshes:                     [engine.ASSETS_MAX]Mesh_GPU, // shadow of the asset store
+	instances_uniform:          wgpu.Buffer,                 // every transform, one buffer
+	instances_bind_group:       wgpu.BindGroup,              // bound with a dynamic offset
+	assets:                     ^engine.Assets,
 	// ----------------------------------------
 	diffuse_texture:            wgpu.Texture,
 	diffuse_texture_view:       wgpu.TextureView,
@@ -101,7 +101,7 @@ state: struct {
 // Constructor/destructor
 
 instance_init :: proc(
-	a: ^core.Assets,
+	a: ^engine.Assets,
 	settings: base.Settings,
 	allocator := context.allocator,
 ) {
@@ -198,7 +198,7 @@ resize :: proc "c" () {
 	create_depth_texture()
 }
 
-frame :: proc "c" (packet: ^core.Render_Packet) {
+frame :: proc "c" (packet: ^engine.Render_Packet) {
 	context = state.ctx
 
 	// Recompute and re-upload the camera matrix every frame, for pos/rot/aspect
@@ -282,7 +282,7 @@ frame :: proc "c" (packet: ^core.Render_Packet) {
 
 		// Lazy upload, first frame that needs a mesh pays for it
 		if m.gen != inst.model.gen {
-			asset := core.asset_get(state.assets, inst.model)
+			asset := engine.asset_get(state.assets, inst.model)
 			upload_mesh(asset, inst.model, m)
 		}
 		if m.vertex_buffer == nil do continue // logged once in mesh_upload
@@ -398,7 +398,7 @@ on_device :: proc "c" (
 	camera_struct := to_wgsl_struct(Camera_Uniform, "Camera")
 	defer delete(camera_struct)
 	vertex_input_struct := to_wgsl_struct(
-		core.Vertex,
+		engine.Vertex,
 		"VertexInput",
 		locations = true,
 	)
@@ -564,11 +564,11 @@ on_device :: proc "c" (
 	// ----------------------------------------
 	// Buffer shape
 
-	vertex_attributes := to_vertex_attributes(core.Vertex)
+	vertex_attributes := to_vertex_attributes(engine.Vertex)
 
 	vertex_layout := wgpu.VertexBufferLayout {
 			stepMode       = .Vertex,
-			arrayStride    = size_of(core.Vertex),
+			arrayStride    = size_of(engine.Vertex),
 			attributeCount = len(vertex_attributes),
 			attributes     = raw_data(vertex_attributes),
 		}
@@ -691,8 +691,8 @@ on_device :: proc "c" (
 		state.device,
 		&{
 			label = "instances uniform",
-			usage = {.Uniform, .CopyDst},                                   // shader reads, queue writes
-			size  = cast(u64)(core.RENDER_INSTANCES_MAX * INSTANCE_STRIDE), // 1 MiB
+			usage = {.Uniform, .CopyDst},                                     // shader reads, queue writes
+			size  = cast(u64)(engine.RENDER_INSTANCES_MAX * INSTANCE_STRIDE), // 1 MiB
 		},
 	)
 	assert(
@@ -813,7 +813,7 @@ camera_perspective :: proc(fovy_degrees, aspect, near, far: f32) -> base.Mat4 {
 }
 
 @(private = "file")
-camera_mvp :: proc(aspect: f32, camera: core.Render_Camera) -> base.Mat4 {
+camera_mvp :: proc(aspect: f32, camera: engine.Render_Camera) -> base.Mat4 {
 	projection := camera_perspective(
 		state.camera_fov,
 		aspect,
@@ -838,7 +838,7 @@ upload_camera :: proc(
 	queue: wgpu.Queue,
 	buffer: wgpu.Buffer,
 	aspect: f32,
-	camera: core.Render_Camera,
+	camera: engine.Render_Camera,
 ) {
 	uniforms := Camera_Uniform {
 		mvp = camera_mvp(aspect, camera),
@@ -849,7 +849,7 @@ upload_camera :: proc(
 
 // Upload mesh per (idx, gen) pair, `mesh` is the shadow-table slot
 @(private = "file")
-upload_mesh :: proc(a: ^core.Asset, ref: core.Asset_Ref, mesh: ^Mesh_GPU) {
+upload_mesh :: proc(a: ^engine.Asset, ref: engine.Asset_Ref, mesh: ^Mesh_GPU) {
 	// Release previous GPU copies
 	if mesh.vertex_buffer != nil {
 		wgpu.BufferRelease(mesh.vertex_buffer)
@@ -860,7 +860,7 @@ upload_mesh :: proc(a: ^core.Asset, ref: core.Asset_Ref, mesh: ^Mesh_GPU) {
 
 	mesh.gen = ref.gen // consumed, even if the data turns out missing
 
-	model, model_ok := a.data.(core.Model)
+	model, model_ok := a.data.(engine.Model)
 	if !model_ok || len(model.vertices) == 0 {
 		fmt.eprintfln(
 			"[wgpu] model idx %d has no vertex data, skipping",
@@ -874,7 +874,7 @@ upload_mesh :: proc(a: ^core.Asset, ref: core.Asset_Ref, mesh: ^Mesh_GPU) {
 		&{
 			label = "mesh vertices",
 			usage = {.Vertex, .CopyDst}, // shader reads, queue writes
-			size  = cast(u64)(len(model.vertices) * size_of(core.Vertex)),
+			size  = cast(u64)(len(model.vertices) * size_of(engine.Vertex)),
 		},
 	)
 	wgpu.QueueWriteBuffer(
@@ -882,7 +882,7 @@ upload_mesh :: proc(a: ^core.Asset, ref: core.Asset_Ref, mesh: ^Mesh_GPU) {
 		mesh.vertex_buffer,
 		0, // bufferOffset = offset into buffer to start from
 		raw_data(model.vertices),
-		cast(uint)(len(model.vertices) * size_of(core.Vertex)),
+		cast(uint)(len(model.vertices) * size_of(engine.Vertex)),
 	)
 
 	mesh.index_buffer = wgpu.DeviceCreateBuffer(

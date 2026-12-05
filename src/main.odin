@@ -70,12 +70,34 @@ main :: proc() {
 	entities := new(engine.Entities, allocator)
 	defer free(entities, allocator)
 
+	// Timeline
+	timeline: base.Timeline
+	base.timeline_init(
+		&timeline,
+		base.DEFAULT_TIMELINE_FILE,
+		base.DEFAULT_TIMELINE_SIZE,
+		base.DEFAULT_SNAPSHOT_INTERVAL,
+		allocator,
+	)
+	defer base.timeline_destroy(&timeline)
+
 	// Register engine API
 	engine_api := engine.Engine_API {
 		assets   = assets,
 		entities = entities,
+		timeline = &timeline,
 	}
 	api.register_api(&engine_api)
+
+	// Register memory regions (new)
+	base.timeline_register(
+		&timeline,
+		{"assets", assets, size_of(engine.Assets)},
+	)
+	base.timeline_register(
+		&timeline,
+		{"entities", entities, size_of(engine.Entities)},
+	)
 
 	// Register memory regions
 	asset_size, a_err := base.snapshot_region_size("assets")    // dynamic size
@@ -85,6 +107,10 @@ main :: proc() {
 	base.snapshot_register_region("assets", assets, asset_size)
 	base.snapshot_register_region("entities", entities, entity_size)
 	api.register_memory()
+
+	// TODO:
+	base.timeline_registration_complete(&timeline)
+	base.timeline_load(&timeline)
 
 	// Read memory snapshot
 	fresh, l_err := base.snapshot_load()
@@ -114,6 +140,7 @@ main :: proc() {
 		base.drain_event_queue()
 		api.update(cast(f32)dt)
 		base.snapshot_write()
+		base.timeline_capture(&timeline)
 
 		packet: engine.Render_Packet
 		engine.render_packet_build(assets, entities, &packet)

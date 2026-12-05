@@ -65,6 +65,15 @@ register_api :: proc(engine_api: ^engine.Engine_API) {
 register_memory :: proc() {
 	base.snapshot_register_region("game_memory", &g, size_of(Game_Memory))
 	base.snapshot_register_region("test_memory", &t, size_of(Test_Memory))
+
+	base.timeline_register(
+		api.timeline,
+		{"game_memory", &g, size_of(Game_Memory)},
+	)
+	base.timeline_register(
+		api.timeline,
+		{"test_memory", &t, size_of(Test_Memory)},
+	)
 }
 
 init_once :: proc() {

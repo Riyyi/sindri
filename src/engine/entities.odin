@@ -30,7 +30,7 @@ Entity_Ref :: struct {
 	gen: u16,
 }
 
-Entity_Kind :: enum {
+Entity_Kind :: enum u8 {
 	None = 0,
 	Camera,
 	Player,

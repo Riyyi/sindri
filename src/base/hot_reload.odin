@@ -17,7 +17,7 @@ import "core:time"
 
 SNAPSHOT_FILE :: "snapshot.sndr"
 
-MAGIC_STRING :: 0x72646E73 // "rdns" -> "sndr" in little endian
+// MAGIC_STRING :: 0x72646E73 // "rdns" -> "sndr" in little endian
 HOT_RELOAD_VERSION :: 1
 APP_VERSION_SIZE :: 4 + time.MIN_YYYY_DATE_LEN + 8 + 6 // example: `dev-2026-09-23-a4084b3-debug`
 

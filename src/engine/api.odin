@@ -6,6 +6,8 @@
 
 package engine
 
+import "sindri:base"
+
 // -----------------------------------------
 // Types
 
@@ -13,6 +15,7 @@ package engine
 Engine_API :: struct {
 	assets:   ^Assets,
 	entities: ^Entities,
+	timeline: ^base.Timeline,
 }
 
 // API for when the Engine talks to the Game.

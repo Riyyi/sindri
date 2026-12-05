@@ -92,3 +92,15 @@ From core.odin:
 > - Procedures:         snake_case
 > - Local Variables:    snake_case
 > - Constant Variables: SCREAMING_SNAKE_CASE
+
+## Memory Allocation Pairs
+
+make/delete
+- []T            - slices store **NO** allocator
+- [dynamic]T     - dynamic arrays store their allocator
+- [dynamic; N]T  - fixed capacity dynamic arrays have **NO** allocator
+- map[K]V        - hashmaps store their allocator
+- string         - strings do **NOT** store their allocator
+
+new/free
+- ^T             - pointers store no allocator

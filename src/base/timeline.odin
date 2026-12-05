@@ -287,30 +287,34 @@ timeline_compress_region_delta :: proc(
 	// TODO: Chunked deltas - split each region into 16KiB chunks,
 	//       to combat LZ4's match-length encoding bills
 
-	// Compare shadow to current region
+	shadow := t.shadows[region_index]
 	current := mem.byte_slice(region.data, region.size)
-	changed: bool
-	for i in 0 ..< len(t.scratch) {
-		if i >= cast(int)region.size {
-			t.scratch[i] = 0
-			continue
-		}
 
-		xor := t.shadows[region_index][i] ~ current[i]
-		t.scratch[i] = xor
-		if xor != 0 do changed = true
+	// Unchanged: fast SIMD compare
+	if mem.compare(shadow[:region.size], current) == 0 {
+		return 0
 	}
 
-	region_size: u32
-	if changed {
-		compressed := timeline_compress(
-			t,
-			t.scratch[:region.size],
-			t.snapshot[offset^:],
-		)
-		region_size = cast(u32)len(compressed)
-		offset^ += region_size
+	// Changed: word-sized
+	for i in 0 ..< cast(int)region.size / 8 {
+		off := i * 8
+		src := cast(^u64)&shadow[off]
+		cur := cast(^u64)&current[off]
+		dst := cast(^u64)&t.scratch[off]
+		dst^ = src^ ~ cur^
 	}
+	// Remaining tail bytes, byte-by-byte
+	for i in region.size / 8 * 8 ..< region.size {
+		t.scratch[i] = shadow[i] ~ current[i]
+	}
+
+	compressed := timeline_compress(
+		t,
+		t.scratch[:region.size],
+		t.snapshot[offset^:],
+	)
+	region_size := cast(u32)len(compressed)
+	offset^ += region_size
 
 	return region_size
 }

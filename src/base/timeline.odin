@@ -6,6 +6,7 @@
 
 package base
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:compress/lz4"
 import "core:fmt"
@@ -298,10 +299,9 @@ timeline_compress_region_delta :: proc(
 	// Changed: word-sized
 	for i in 0 ..< cast(int)region.size / 8 {
 		off := i * 8
-		src := cast(^u64)&shadow[off]
-		cur := cast(^u64)&current[off]
-		dst := cast(^u64)&t.scratch[off]
-		dst^ = src^ ~ cur^
+		src := intrinsics.unaligned_load(cast(^u64)&shadow[off])
+		cur := intrinsics.unaligned_load(cast(^u64)&current[off])
+		intrinsics.unaligned_store(cast(^u64)&t.scratch[off], src ~ cur)
 	}
 	// Remaining tail bytes, byte-by-byte
 	for i in region.size / 8 * 8 ..< region.size {

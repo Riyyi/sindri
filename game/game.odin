@@ -21,6 +21,7 @@ Game_Memory :: struct {
 	should_close: bool,
 	camera:       engine.Entity_Ref,
 	cube:         engine.Entity_Ref,
+	suzanne:      engine.Entity_Ref,
 }
 
 Test_Memory :: struct {
@@ -100,6 +101,7 @@ init_once :: proc() {
 		e.kind = .Static
 		e.pos = {x, 0, 0}
 		e.model = suzanne_ref
+		if x == 3 do g.suzanne = su
 	}
 }
 
@@ -151,6 +153,12 @@ update :: proc(dt: f32) {
 	// Rotate cube
 	cube := engine.entity_get(api.entities, g.cube)
 	cube.rot.y += .4 * dt
+
+	// Move suzanne up and down
+	elapsed := time.tick_since(start)
+	seconds := time.duration_seconds(elapsed)
+	suzanne := engine.entity_get(api.entities, g.suzanne)
+	suzanne.pos.y = math.sin(f32(seconds))
 }
 
 render :: proc() {  }

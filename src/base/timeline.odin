@@ -17,6 +17,7 @@ import "core:strings"
 
 MAGIC_STRING :: 0x72646E73 // "rdns" -> "sndr" in little endian
 TIMELINE_VERSION :: 1
+WRAP_MARKER :: max(u32)
 
 DEFAULT_TIMELINE_FILE :: "timeline.sndr"
 DEFAULT_TIMELINE_SIZE :: mem.Megabyte * 64
@@ -56,7 +57,7 @@ Timeline_Header :: struct #packed #all_or_none {
 	ring_buffer_offset:     u32, // first usable byte of the ring buffer
 	last_full_frame_offset: u32, // anchor to scrub from
 	current_write_offset:   u32, // where we're continuing snapshotting at
-	current_frame_counter:  u32, // % interval decides snapshot type
+	current_frame_number:   u32, // % interval decides snapshot type
 }
 
 @(private = "file")
@@ -77,6 +78,7 @@ Timeline_Snapshot_Type :: enum u8 {
 Timeline_Snapshot_Header :: struct #packed #all_or_none {
 	snapshot_size: u32,
 	snapshot_type: Timeline_Snapshot_Type,
+	frame_number:  u32,
 }
 
 // -----------------------------------------
@@ -155,6 +157,11 @@ timeline_registration_complete :: proc(t: ^Timeline) {
 		if r.size > largest do largest = r.size
 	}
 
+	ensure(
+		cast(u32)size < t.header.size,
+		"[timeline] snapshot size exceeds storing capacity",
+	)
+
 	err: runtime.Allocator_Error
 
 	t.snapshot, err = make([]u8, size, t.regions.allocator)
@@ -166,38 +173,85 @@ timeline_registration_complete :: proc(t: ^Timeline) {
 	fmt.printfln("[timeline] allocated '%v' byte scratch", largest)
 }
 
-timeline_load :: proc(t: ^Timeline) {
-	new, err := timeline_ensure_file(t)
-	if new {
+timeline_load :: proc(t: ^Timeline) -> (fresh: bool, err: os.Error) {
+	fresh, err = timeline_ensure_file(t)
+	if fresh {
 		timeline_write_header_and_region_table(t)
-		return
+		return fresh, nil
 	}
 
 	timeline_validate_header_and_region_table(t)
+
+	// Scrub to last saved frame
+
+	offset := t.header.last_full_frame_offset // anchor
+
+	header: Timeline_Snapshot_Header
+	first_frame := true
+	infinite_loop_hatch: u32
+	for (first_frame ||
+		    header.frame_number < t.header.current_frame_number - 1) &&
+	    infinite_loop_hatch < t.header.interval {
+		first_frame = false
+
+		// Read snapshot header
+		header_bytes := mem.ptr_to_bytes(&header)
+		os.read_at(t.file, header_bytes, cast(i64)offset) or_return
+		offset += size_of(Timeline_Snapshot_Header)
+
+		// Wrap-around, hit the wrap-marker
+		if header.snapshot_size == max(u32) {
+			offset = t.header.ring_buffer_offset
+			continue
+		}
+
+		// Read snapshot
+		if header.snapshot_type == .Full {
+			timeline_apply_full_frame(t, offset, header.snapshot_size)
+		}
+		else {
+			timeline_apply_delta_frame(t, offset, header.snapshot_size)
+		}
+		offset += header.snapshot_size - size_of(Timeline_Snapshot_Header)
+
+		// Wrap-around, less than 4 bytes left
+		if t.header.size - (offset + header.snapshot_size) < size_of(u32) {
+			offset = t.header.ring_buffer_offset
+		}
+
+		infinite_loop_hatch += 1
+	}
+
+	ensure(
+		infinite_loop_hatch <= t.header.interval,
+		"[timeline] infinite loop while scrubbing frames",
+	)
+
+	return fresh, nil
 }
 
 timeline_capture :: proc(t: ^Timeline) -> os.Error {
 	assert(t != nil, "[timeline] pointer nil")
 
 	type: Timeline_Snapshot_Type = .Delta
-	if t.header.current_frame_counter % t.header.interval == 0 do type = .Full
+	if t.header.current_frame_number % t.header.interval == 0 do type = .Full
 	n := timeline_build_snapshot(t, type)
 
 	timeline_update_shadow_buffers(t)
 
 	// Write wrap marker and wrap around
 	if t.header.current_write_offset + n > t.header.size {
-		assert(
-			t.header.size - t.header.current_write_offset >= size_of(u32),
-			"[timeline] wrap gap too small for marker",
-		)
-		wrap_marker := max(u32)
-		wrap_marker_bytes := mem.ptr_to_bytes(&wrap_marker)
-		os.write_at(
-			t.file,
-			wrap_marker_bytes,
-			cast(i64)t.header.current_write_offset,
-		) or_return
+		gap := t.header.size - t.header.current_write_offset
+		// Only write the marker if we have at least 4 bytes left
+		if gap >= size_of(u32) {
+			wrap_marker := WRAP_MARKER
+			wrap_marker_bytes := mem.ptr_to_bytes(&wrap_marker)
+			os.write_at(
+				t.file,
+				wrap_marker_bytes,
+				cast(i64)t.header.current_write_offset,
+			) or_return
+		}
 		t.header.current_write_offset = t.header.ring_buffer_offset
 	}
 
@@ -213,7 +267,7 @@ timeline_capture :: proc(t: ^Timeline) -> os.Error {
 		t.header.last_full_frame_offset = t.header.current_write_offset
 	}
 	t.header.current_write_offset += n
-	t.header.current_frame_counter += 1
+	t.header.current_frame_number += 1
 	header_bytes := mem.ptr_to_bytes(&t.header)
 	os.write_at(t.file, header_bytes, 0) or_return
 
@@ -222,6 +276,77 @@ timeline_capture :: proc(t: ^Timeline) -> os.Error {
 
 // -----------------------------------------
 // Private functions
+
+@(private)
+timeline_apply_full_frame :: proc(t: ^Timeline, offset: u32, size: u32) {
+	offset := offset
+	for r, ri in t.regions {
+		// Read compressed region size
+		region_size: u32
+		region_size_bytes := mem.ptr_to_bytes(&region_size)
+		os.read_at(t.file, region_size_bytes, cast(i64)offset)
+		offset += size_of(u32)
+
+		// Read compressed region
+		from := t.scratch[:region_size]
+		os.read_at(t.file, from, cast(i64)offset)
+		offset += region_size
+
+		// Decompress into the shadow region
+		shadow := t.shadows[ri]
+		decompressed := timeline_decompress(t, from, shadow)
+
+		// Copy shadow to live region
+		to := mem.byte_slice(r.data, r.size)
+		copy(to, shadow)
+	}
+}
+
+@(private)
+timeline_apply_delta_frame :: proc(t: ^Timeline, offset: u32, size: u32) {
+	// TODO:
+
+	offset := offset
+	for r, ri in t.regions {
+		// Read compressed region size
+		region_size: u32
+		region_size_bytes := mem.ptr_to_bytes(&region_size)
+		os.read_at(t.file, region_size_bytes, cast(i64)offset)
+		offset += size_of(u32)
+
+		// Unchanged: region can be skipped
+		if region_size == 0 {
+			continue
+		}
+
+		// Read compressed region
+		from := t.scratch[:region_size]
+		os.read_at(t.file, from, cast(i64)offset)
+		offset += region_size
+
+		// Decompress into snapshot buffer
+		snapshot := t.snapshot[:r.size]
+		decompressed := timeline_decompress(t, from, snapshot)
+
+		shadow := t.shadows[ri]
+		live := mem.byte_slice(r.data, r.size)
+
+		// Changed: word-sized
+		for i in 0 ..< cast(int)r.size / 8 {
+			off := i * 8
+			src := intrinsics.unaligned_load(cast(^u64)&live[off])
+			cur := intrinsics.unaligned_load(cast(^u64)&snapshot[off])
+			intrinsics.unaligned_store(cast(^u64)&shadow[off], src ~ cur)
+		}
+		// Remaining tail bytes, byte-by-byte
+		for i in r.size / 8 * 8 ..< r.size {
+			shadow[i] = live[i] ~ snapshot[i]
+		}
+
+		// Copy shadow to live region
+		copy(live, shadow)
+	}
+}
 
 @(private)
 timeline_build_snapshot :: proc(
@@ -240,23 +365,24 @@ timeline_build_snapshot :: proc(
 		len_pos := offset
 		offset += size_of(u32)
 
-		n: u32
+		region_size: u32
 
 		// Full/delta
 		if type == .Full {
-			n = timeline_compress_region_full(t, &offset, r)
+			region_size = timeline_compress_region_full(t, &offset, r)
 		}
 		else {
-			n = timeline_compress_region_delta(t, &offset, r, ri)
+			region_size = timeline_compress_region_delta(t, &offset, r, ri)
 		}
 
-		region_size_bytes := mem.ptr_to_bytes(&n)
+		region_size_bytes := mem.ptr_to_bytes(&region_size)
 		copy(t.snapshot[len_pos:], region_size_bytes)
 	}
 
 	header: Timeline_Snapshot_Header = {
 		snapshot_size = cast(u32)(offset),
 		snapshot_type = type,
+		frame_number  = t.header.current_frame_number,
 	}
 	header_bytes := mem.ptr_to_bytes(&header)
 	copy(t.snapshot, header_bytes)
@@ -289,10 +415,10 @@ timeline_compress_region_delta :: proc(
 	//       to combat LZ4's match-length encoding bills
 
 	shadow := t.shadows[region_index]
-	current := mem.byte_slice(region.data, region.size)
+	live := mem.byte_slice(region.data, region.size)
 
 	// Unchanged: fast SIMD compare
-	if mem.compare(shadow[:region.size], current) == 0 {
+	if mem.compare(shadow[:region.size], live) == 0 {
 		return 0
 	}
 
@@ -300,12 +426,12 @@ timeline_compress_region_delta :: proc(
 	for i in 0 ..< cast(int)region.size / 8 {
 		off := i * 8
 		src := intrinsics.unaligned_load(cast(^u64)&shadow[off])
-		cur := intrinsics.unaligned_load(cast(^u64)&current[off])
+		cur := intrinsics.unaligned_load(cast(^u64)&live[off])
 		intrinsics.unaligned_store(cast(^u64)&t.scratch[off], src ~ cur)
 	}
 	// Remaining tail bytes, byte-by-byte
 	for i in region.size / 8 * 8 ..< region.size {
-		t.scratch[i] = shadow[i] ~ current[i]
+		t.scratch[i] = shadow[i] ~ live[i]
 	}
 
 	compressed := timeline_compress(
@@ -327,14 +453,14 @@ timeline_compress :: proc(t: ^Timeline, from: []u8, to: []u8) -> []u8 {
 }
 
 @(private)
-timeline_decompress :: proc(t: ^Timeline, data: []u8) -> []u8 {
-	written, err := lz4.decompress_block_to_slice(t.snapshot, data)
+timeline_decompress :: proc(t: ^Timeline, from: []u8, to: []u8) -> []u8 {
+	written, err := lz4.decompress_block_to_slice(to, from)
 	if err != nil do fmt.eprintln("[timeline] failed to decompress", err)
-	return t.snapshot[:written]
+	return to[:written]
 }
 
 @(private)
-timeline_ensure_file :: proc(t: ^Timeline) -> (new: bool, err: os.Error) {
+timeline_ensure_file :: proc(t: ^Timeline) -> (fresh: bool, err: os.Error) {
 	assert(t != nil, "[timeline] pointer nil")
 
 	if t.file != nil do return
@@ -362,10 +488,10 @@ timeline_ensure_file :: proc(t: ^Timeline) -> (new: bool, err: os.Error) {
 	if file_size == 0 {
 		err = os.truncate(t.file, cast(i64)t.header.size)
 		assert(err == nil, "[timeline] could not resize timeline")
-		new = true
+		fresh = true
 	}
 
-	return new, nil
+	return fresh, nil
 }
 
 @(private)
@@ -388,8 +514,58 @@ timeline_update_shadow_buffers :: proc(t: ^Timeline) {
 }
 
 @(private)
-timeline_validate_header_and_region_table :: proc(t: ^Timeline) {
+timeline_validate_header_and_region_table :: proc(t: ^Timeline) -> os.Error {
+	// Validate header
 
+	header: Timeline_Header
+	header_bytes := mem.ptr_to_bytes(&header)
+	os.read_at(t.file, header_bytes, 0) or_return
+
+	ensure(
+		header.magic_string == MAGIC_STRING &&
+		header.version == TIMELINE_VERSION &&
+		header.size == t.header.size &&
+		header.interval == t.header.interval &&
+		header.count == cast(u32)len(t.regions),
+		"[timeline] invalid timeline file",
+	)
+	t.header = header
+
+	offset := cast(i64)size_of(Timeline_Header)
+
+	// Validate region table
+	region_header: Timeline_Region_Table_Header
+	for i in 0 ..< len(t.regions) {
+
+		// Read region header
+		header_bytes := mem.ptr_to_bytes(&region_header)
+		os.read_at(t.file, header_bytes, offset) or_return
+		offset += size_of(Region_Header)
+
+		// Read region name
+		name_bytes := make(
+			[]byte,
+			region_header.name_size,
+			context.temp_allocator,
+		)
+		os.read_at(t.file, name_bytes, offset) or_return
+		offset += cast(i64)region_header.name_size
+		name := transmute(string)name_bytes[:]
+
+		ensure(
+			region_header.data_size == t.regions[i].size &&
+			region_header.name_size == cast(u32)len(t.regions[i].name) &&
+			name == t.regions[i].name,
+			"[timeline] region table mismatch",
+		)
+	}
+
+	ensure(
+		header.ring_buffer_offset == cast(u32)offset,
+		"[timeline] invalid timeline file",
+	)
+
+	return nil
 }
 
 @(private)
@@ -423,7 +599,7 @@ timeline_write_header_and_region_table :: proc(t: ^Timeline) -> os.Error {
 		ring_buffer_offset     = cast(u32)offset,
 		last_full_frame_offset = cast(u32)offset,
 		current_write_offset   = cast(u32)offset,
-		current_frame_counter  = 0,
+		current_frame_number   = 0,
 	}
 	header_bytes := mem.ptr_to_bytes(&t.header)
 	n = os.write_at(t.file, header_bytes, 0) or_return

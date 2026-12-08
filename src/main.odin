@@ -107,13 +107,13 @@ main :: proc() {
 	base.snapshot_register_region("assets", assets, asset_size)
 	base.snapshot_register_region("entities", entities, entity_size)
 	api.register_memory()
+	base.timeline_registration_complete(&timeline)
 
 	// TODO:
-	base.timeline_registration_complete(&timeline)
-	base.timeline_load(&timeline)
 
 	// Read memory snapshot
-	fresh, l_err := base.snapshot_load()
+	fresh, l_err := base.timeline_load(&timeline)
+	// fresh, l_err := base.snapshot_load()
 	fmt.assertf(l_err == nil, "[main] failed to read snapshot", l_err)
 	assets.allocator = allocator
 
